@@ -1,4 +1,4 @@
-# Obsidian Client v2.1 — practical update
+# Obsidian Client v2.2 — practical update
 
 A Minecraft Java launcher with profile, mod, server and download management, with an FPS-focused Minecraft launcher. Shift GUI code is dormant in this release. This is source code; it is not a prebuilt AppImage or Windows executable.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Obsidian Client v2.1 — All-in-One Fast Setup, Compile, Test & Package Script
+# Obsidian Client v2.2 — All-in-One Fast Setup, Compile, Test & Package Script
 # 1. Installs system dependencies (Fedora/Debian/Ubuntu/Arch/openSUSE)
 # 2. Installs & configures Rust + Cargo (+ Windows GNU target)
 # 3. Sets up cached Python .venv + requirements + PyInstaller
@@ -134,7 +134,7 @@ setup_python() {
   REQ_HASH="$(sha256sum requirements.txt | awk '{print $1}')"
   STAMP_FILE=".venv/.deps_stamp"
   if [ "$CLEAN_BUILD" -eq 1 ] || [ ! -f "$STAMP_FILE" ] || [ "$(cat "$STAMP_FILE" 2>/dev/null || true)" != "$REQ_HASH" ] || ! python -m PyInstaller --version >/dev/null 2>&1; then
-    python -m pip install --disable-pip-version-check --no-warn-script-location -r requirements.txt pyinstaller
+    python -m pip install --disable-pip-version-check --no-warn-script-location --prefer-binary -r requirements.txt pyinstaller
     printf '%s' "$REQ_HASH" > "$STAMP_FILE"
   else
     ok "Python dependencies cached (requirements.txt unchanged)."
@@ -154,21 +154,21 @@ has_windows_rust_target() {
 compile_rust() {
   mkdir -p "$ROOT_DIR/bin"
 
+  log "Compiling obsidian-core (release) for Linux..."
+  (cd "$ROOT_DIR/rust_core" && cargo build --release)
+
   if [ "$SKIP_TESTS" -eq 0 ]; then
     local RUST_HASH RUST_STAMP
     RUST_HASH="$(sha256sum "$ROOT_DIR/rust_core/src/main.rs" "$ROOT_DIR/rust_core/Cargo.toml" | sha256sum | awk '{print $1}')"
     RUST_STAMP="$ROOT_DIR/rust_core/.rust_test_stamp"
     if [ "$CLEAN_BUILD" -eq 1 ] || [ ! -f "$RUST_STAMP" ] || [ "$(cat "$RUST_STAMP" 2>/dev/null || true)" != "$RUST_HASH" ]; then
-      log "Running native Rust unit tests (cargo test)..."
-      (cd "$ROOT_DIR/rust_core" && cargo test)
+      log "Running native Rust unit tests (cargo test --release)..."
+      (cd "$ROOT_DIR/rust_core" && cargo test --release)
       printf '%s' "$RUST_HASH" > "$RUST_STAMP"
     else
       ok "Rust tests cached (rust_core unchanged)."
     fi
   fi
-
-  log "Compiling obsidian-core (release) for Linux..."
-  (cd "$ROOT_DIR/rust_core" && cargo build --release)
   cp -f "$ROOT_DIR/rust_core/target/release/obsidian-core" "$ROOT_DIR/bin/obsidian-core"
   chmod +x "$ROOT_DIR/bin/obsidian-core"
   ok "Built Linux Rust core: $ROOT_DIR/bin/obsidian-core"
@@ -260,7 +260,7 @@ package_exe() {
       REQ_HASH="$(sha256sum requirements.txt | awk '{print $1}')"
       WIN_STAMP="$WINEPREFIX/.deps_stamp"
       if [ "$CLEAN_BUILD" -eq 1 ] || [ ! -f "$WIN_STAMP" ] || [ "$(cat "$WIN_STAMP" 2>/dev/null || true)" != "$REQ_HASH" ]; then
-        wine python -m pip install --disable-pip-version-check --no-warn-script-location -r requirements.txt pyinstaller
+        wine python -m pip install --disable-pip-version-check --no-warn-script-location --prefer-binary -r requirements.txt pyinstaller
         printf '%s' "$REQ_HASH" > "$WIN_STAMP"
       fi
       PYI_FLAGS=("--noconfirm")

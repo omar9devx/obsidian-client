@@ -37,7 +37,7 @@ def build_activity_payload(
     username: str = "",
     show_server: bool = True,
     start_ts: int | None = None,
-    app_version: str = "2.1.0",
+    app_version: str = "2.2.0",
 ) -> dict[str, Any]:
     """Build a Discord SET_ACTIVITY payload for launcher/launching/playing phases."""
     p = (phase or "launcher").strip().lower()
@@ -102,7 +102,7 @@ def _find_ipc_candidates() -> list[str]:
 class DiscordRPCManager:
     """Thread-safe non-blocking Discord Rich Presence manager."""
 
-    def __init__(self, client_id: str = DEFAULT_DISCORD_CLIENT_ID, app_version: str = "2.1.0") -> None:
+    def __init__(self, client_id: str = DEFAULT_DISCORD_CLIENT_ID, app_version: str = "2.2.0") -> None:
         self.client_id = client_id
         self.app_version = app_version
         self._enabled = True

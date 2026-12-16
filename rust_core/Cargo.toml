@@ -1,6 +1,6 @@
 [package]
 name = "obsidian-core"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 license = "MIT"
 authors = ["Obsidian Client Contributors"]
@@ -16,8 +16,8 @@ ureq = { version = "2.10", features = ["tls"] }
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 [profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
+opt-level = 2
+lto = "thin"
+codegen-units = 8
 strip = true
 panic = "abort"

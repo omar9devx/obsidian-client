@@ -1,4 +1,4 @@
-"""Obsidian Client v2.1 — Brutal Adversarial & Full-System Verification Suite."""
+"""Obsidian Client v2.2 — Brutal Adversarial & Full-System Verification Suite."""
 
 from __future__ import annotations
 
@@ -33,14 +33,14 @@ class _IdAndI18nParser(HTMLParser):
 
 
 class TestV2ReleasePromotionAndIntegrity(unittest.TestCase):
-    """Ensure full v2.1.0 promotion with zero leftover beta branding."""
+    """Ensure full v2.2.0 promotion with zero leftover beta branding."""
 
     def test_version_constants_are_full_v2(self) -> None:
         from launcher import __version__
         from launcher.apis import USER_AGENT
 
-        self.assertEqual(__version__, "2.1.0")
-        self.assertIn("ObsidianClient/2.1.0", USER_AGENT)
+        self.assertEqual(__version__, "2.2.0")
+        self.assertIn("ObsidianClient/2.2.0", USER_AGENT)
         self.assertNotIn("beta", __version__.lower())
         self.assertNotIn("beta", USER_AGENT.lower())
 
@@ -72,7 +72,7 @@ class TestV2ReleasePromotionAndIntegrity(unittest.TestCase):
         ]
         for rel in files_to_check:
             text = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertNotIn("2.1.0-beta", text, f"Leftover 2.1.0-beta in {rel}")
+            self.assertNotIn("2.2.0-beta", text, f"Leftover 2.2.0-beta in {rel}")
             self.assertNotIn("v2 beta", text.lower(), f"Leftover v2 beta in {rel}")
 
     def test_license_and_copyright_owner_is_obsidian_client(self) -> None:
@@ -82,7 +82,7 @@ class TestV2ReleasePromotionAndIntegrity(unittest.TestCase):
         self.assertNotIn("Majed Abualhanud", lic)
 
         cargo = (ROOT / "rust_core/Cargo.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "2.1.0"', cargo)
+        self.assertIn('version = "2.2.0"', cargo)
         self.assertIn('license = "MIT"', cargo)
 
     def test_all_launcher_modules_import_cleanly(self) -> None:
@@ -374,7 +374,7 @@ class TestFrontendHTMLJSCSSAndI18nStrict(unittest.TestCase):
 
 
 class TestV21SonarSizeLightweightAndRust20(unittest.TestCase):
-    """Verify v2.1 Sonar fix, lightweight UI, smaller spec, FPS boost, and 20 Rust commands."""
+    """Verify v2.2 Sonar fix, lightweight UI, smaller spec, FPS boost, and 20 Rust commands."""
 
     def test_sonar_compatibility_and_extra_fps_flags(self) -> None:
         from launcher.fps_optimizer import build_linux_launch_env_and_cmd, build_optimized_jvm_args
@@ -477,7 +477,7 @@ class TestV21HardcoreStressAndInvariants(unittest.TestCase):
         ):
             content = (ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn("2.0.0", content, f"Stale 2.0.0 found in {rel}")
-            self.assertIn("2.1.0", content, f"Missing 2.1.0 in {rel}")
+            self.assertIn("2.2.0", content, f"Missing 2.2.0 in {rel}")
 
     def test_live_rust_core_deep_subcommands_when_executable(self) -> None:
         bin_path = ROOT / "bin/obsidian-core"
@@ -540,7 +540,7 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
         frame = _encode_ipc_frame(0, {"v": 1, "client_id": "123"})
         self.assertEqual(len(frame[:8]), 8)
 
-        mgr = DiscordRPCManager(app_version="2.1.0")
+        mgr = DiscordRPCManager(app_version="2.2.0")
         mgr.configure(enabled=False, show_server=False)
         res = mgr.update_presence(phase="launcher")
         self.assertFalse(res["enabled"])
@@ -548,16 +548,16 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
     def test_github_updater_semver_latest_and_non_destructive_update(self) -> None:
         from launcher.updater import check_for_launcher_update, parse_semver
 
-        self.assertEqual(parse_semver("v2.1.0"), (2, 1, 0))
-        self.assertGreater(parse_semver("v2.2.0"), parse_semver("2.1.0"))
-        self.assertEqual(parse_semver("V2.1"), (2, 1, 0))
+        self.assertEqual(parse_semver("v2.2.0"), (2, 2, 0))
+        self.assertGreater(parse_semver("v2.3.0"), parse_semver("2.2.0"))
+        self.assertEqual(parse_semver("V2.2"), (2, 2, 0))
 
         fake_latest = mock.MagicMock()
         fake_latest.status_code = 200
         fake_latest.json.return_value = {
-            "tag_name": "v2.1.0",
-            "name": "Obsidian Client v2.1.0",
-            "html_url": "https://github.com/omar9devx/obsidian-client/releases/tag/v2.1.0",
+            "tag_name": "v2.2.0",
+            "name": "Obsidian Client v2.2.0",
+            "html_url": "https://github.com/omar9devx/obsidian-client/releases/tag/v2.2.0",
             "body": "Latest",
             "assets": [],
         }
@@ -569,14 +569,14 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
         fake_newer = mock.MagicMock()
         fake_newer.status_code = 200
         fake_newer.json.return_value = {
-            "tag_name": "v2.2.0",
-            "name": "Obsidian Client v2.2.0",
-            "html_url": "https://github.com/omar9devx/obsidian-client/releases/tag/v2.2.0",
+            "tag_name": "v2.3.0",
+            "name": "Obsidian Client v2.3.0",
+            "html_url": "https://github.com/omar9devx/obsidian-client/releases/tag/v2.3.0",
             "body": "Faster!",
             "assets": [
                 {
                     "name": "ObsidianClient-x86_64.AppImage",
-                    "browser_download_url": "https://github.com/omar9devx/obsidian-client/releases/download/v2.2.0/ObsidianClient-x86_64.AppImage",
+                    "browser_download_url": "https://github.com/omar9devx/obsidian-client/releases/download/v2.3.0/ObsidianClient-x86_64.AppImage",
                     "size": 123456,
                 }
             ],
@@ -585,7 +585,7 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
             res_new = check_for_launcher_update()
         self.assertFalse(res_new["up_to_date"])
         self.assertTrue(res_new["update_available"])
-        self.assertEqual(res_new["latest_version"], "2.2.0")
+        self.assertEqual(res_new["latest_version"], "2.3.0")
 
 
 
@@ -608,6 +608,43 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
         self.assertIn("4242", bat)
         self.assertIn('move /Y "C:/tmp/new.exe" "C:/Portable/ObsidianClient.exe"', bat)
         self.assertIn('del "%~f0"', bat)
+
+
+
+    def test_v2_2_improvements_and_build_speed(self) -> None:
+        from launcher.config import DEFAULT_CONFIG
+        from launcher.fps_optimizer import build_optimized_jvm_args
+
+        self.assertEqual(DEFAULT_CONFIG["last_loader"], "fabric")
+
+        for icon_name in ("boost.svg", "servers.svg", "downloads.svg"):
+            svg = (ROOT / "ui" / "icons" / icon_name).read_text(encoding="utf-8")
+            self.assertNotIn("currentColor", svg, f"{icon_name} still uses currentColor")
+
+        css = (ROOT / "ui" / "styles.css").read_text(encoding="utf-8")
+        self.assertIn("z-index: 9999", css)
+        self.assertIn('html[data-perf="lite"]', css)
+
+        app_js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("_drawTexturedTri", app_js)
+        self.assertIn("state.studioSkinPitch", app_js)
+
+        index_html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<option value="fabric" selected>', index_html)
+
+        fps_py = (ROOT / "launcher" / "fps_optimizer.py").read_text(encoding="utf-8")
+        self.assertIn("SDL_VIDEO_VSYNC", fps_py)
+        self.assertIn('"pauseOnLostFocus": "false"', fps_py)
+        with mock.patch("launcher.fps_optimizer.is_windows", return_value=True):
+            jvm_args = build_optimized_jvm_args("obsidian_ultra", 21, 1024, 4096)
+        self.assertIn("-Dsun.java2d.ddoffscreen=false", jvm_args)
+
+        cargo_toml = (ROOT / "rust_core" / "Cargo.toml").read_text(encoding="utf-8")
+        self.assertIn('lto = "thin"', cargo_toml)
+        self.assertIn("codegen-units = 8", cargo_toml)
+
+        reqs = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        self.assertNotIn("PySide6>=", reqs)
 
 
 if __name__ == "__main__":

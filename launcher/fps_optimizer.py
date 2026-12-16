@@ -149,7 +149,7 @@ def build_optimized_jvm_args(
         "-XX:ReservedCodeCacheSize=512M",
     ]
     if is_windows():
-        base.extend(["-Dsun.java2d.d3d=false", "-Dsun.java2d.noddraw=true"])
+        base.extend(["-Dsun.java2d.d3d=false", "-Dsun.java2d.noddraw=true", "-Dsun.java2d.ddoffscreen=false", "-Dorg.lwjgl.glfw.checkThread0=false"])
     if java_major >= 24:
         base.append("-XX:+UseCompactObjectHeaders")
     if safe_max <= 30720:
@@ -251,6 +251,8 @@ def apply_safe_game_optimizations(
         "overrideWidth": "0",
         "overrideHeight": "0",
         "syncChunkWrites": "false",
+        "pauseOnLostFocus": "false",
+        "useVbo": "true",
     }
     if is_linux():
         defaults["rawMouseInput"] = "false"
@@ -336,6 +338,8 @@ def ensure_high_fps_options(game_dir: Path, low_end: bool = False) -> bool:
             "discreteMouseScroll": "true",
             "menuBackgroundBlurriness": "0",
             "syncChunkWrites": "false",
+        "pauseOnLostFocus": "false",
+        "useVbo": "true",
             "vignette": "false",
             "fovEffectScale": "0.0",
             "distortionEffectScale": "0.0",
@@ -464,10 +468,16 @@ def build_linux_launch_env_and_cmd(
     env.setdefault("MESA_LOG_LEVEL", "error")
     env.setdefault("VK_LOADER_DEBUG", "none")
     env.setdefault("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
+    env.setdefault("SDL_VIDEO_VSYNC", "0")
+    env.setdefault("CLUTTER_VBLANK", "none")
+    env.setdefault("MESA_GLTHREAD", "true")
     env.setdefault("PIPEWIRE_LATENCY", "128/48000")
     env.setdefault("MESA_SHADER_CACHE_MAX_SIZE", "2G")
     env.setdefault("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0")
     env.setdefault("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
+    env.setdefault("SDL_VIDEO_VSYNC", "0")
+    env.setdefault("CLUTTER_VBLANK", "none")
+    env.setdefault("MESA_GLTHREAD", "true")
     env.setdefault("PULSE_LATENCY_MSEC", "15")
     env.setdefault("ANV_QUEUE_THREAD_DISABLE", "0")
     env.setdefault("SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "0")
@@ -913,6 +923,8 @@ def fix_fullscreen_fps_cap(game_dir: Path, borderless: bool = True) -> dict[str,
         "overrideWidth": "0",
         "overrideHeight": "0",
         "syncChunkWrites": "false",
+        "pauseOnLostFocus": "false",
+        "useVbo": "true",
     }
     if borderless:
         patches["fullscreen"] = "false"

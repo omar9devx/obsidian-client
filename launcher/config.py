@@ -268,7 +268,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "active_account_id": None,
     "selected_instance_id": "vanilla-latest",
     "last_version": "",
-    "last_loader": "vanilla",
+    "last_loader": "fabric",
     "quick_join_server": "",
     "network": {"parallel_connections": 8},  # Optional host[:port] for instant server join on launch
     "servers": copy.deepcopy(DEFAULT_SERVERS),

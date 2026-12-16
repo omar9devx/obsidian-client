@@ -143,7 +143,7 @@ class LauncherBridge:
         # Automatically protect weak/old PCs on first boot (prevents lag & OOM crashes)
         if not self._config.get("first_run_completed", False):
             hw = detect_hardware_profile(total_ram_mb=DEFAULT_SYSTEM_RAM_MB)
-            if hw.get("detected_tier") == "low":
+            if hw.get("detected_tier") in ("low", "ultra_low"):
                 self._config.update({
                     "java": {"ram_mb": hw["ram_mb"], "min_ram_mb": hw["min_ram_mb"]},
                     "optimization": {
@@ -349,7 +349,7 @@ class LauncherBridge:
     def get_versions(self, force_refresh: bool = False) -> dict[str, Any]:
         return self._engine.get_versions(force_refresh=force_refresh)
 
-    def install_version(self, mc_version: str, loader: str = "vanilla") -> dict[str, Any]:
+    def install_version(self, mc_version: str, loader: str = "fabric") -> dict[str, Any]:
         def run() -> None:
             try:
                 vid = self._engine.install_vanilla_or_loader(mc_version, loader)
@@ -466,10 +466,10 @@ class LauncherBridge:
         return self._engine.remove_server(server_id)
 
     # --- Launch & Kill ---
-    def launch_game(self, mc_version: str = "", loader: str = "vanilla", server_address: str = "") -> dict[str, Any]:
+    def launch_game(self, mc_version: str = "", loader: str = "fabric", server_address: str = "") -> dict[str, Any]:
         inst = self._engine.get_active_instance()
         rpc_ver = mc_version or inst.get("mc_version", "")
-        rpc_loader = loader or inst.get("loader", "vanilla")
+        rpc_loader = loader or inst.get("loader", "fabric")
         acc = self._auth.get_active_account() or {}
         rpc_user = str(acc.get("username") or "")
         self._rpc.update_async(phase="launching", mc_version=rpc_ver, loader=rpc_loader, server=server_address, username=rpc_user)

@@ -18,7 +18,7 @@ from urllib3.util.retry import Retry
 
 from .config import CACHE_DIR
 
-USER_AGENT = "ObsidianClient/2.1.0 (Cross-Platform Minecraft-Java-Client)"
+USER_AGENT = "ObsidianClient/2.2.0 (Cross-Platform Minecraft-Java-Client)"
 MOJANG_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 ADOPTIUM_RELEASES_URL = "https://api.adoptium.net/v3/info/available_releases"
 ADOPTIUM_ASSETS_URL = "https://api.adoptium.net/v3/assets/latest/{major}/hotspot"

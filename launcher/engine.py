@@ -579,7 +579,7 @@ class LauncherEngine:
             "name": "Obsidian Default",
             "source": "vanilla",
             "mc_version": self._config.get("last_version", "1.21.4"),
-            "loader": self._config.get("last_loader", "vanilla"),
+            "loader": self._config.get("last_loader", "fabric"),
             "game_dir": str(MINECRAFT_DIR),
         }
 
@@ -662,7 +662,7 @@ class LauncherEngine:
             enriched.append(item)
         return enriched
 
-    def create_instance(self, name: str, mc_version: str, loader: str = "vanilla") -> dict[str, Any]:
+    def create_instance(self, name: str, mc_version: str, loader: str = "fabric") -> dict[str, Any]:
         clean_name = validate_english_name(name, label="Profile name")
         slug = _slugify(clean_name)
         INSTANCES_DIR.mkdir(parents=True, exist_ok=True)
@@ -1472,7 +1472,7 @@ class LauncherEngine:
         candidates.sort(reverse=True)
         return candidates[0]
 
-    def is_version_installed_locally(self, mc_version: str, loader: str = "vanilla") -> str | None:
+    def is_version_installed_locally(self, mc_version: str, loader: str = "fabric") -> str | None:
         """Return installed version ID if Minecraft + optional loader are already present locally."""
         loader_clean = (loader or "vanilla").strip().lower()
         base_dir = MINECRAFT_DIR / "versions" / mc_version
@@ -1496,7 +1496,7 @@ class LauncherEngine:
             progress_fn=lambda stg, cur, tot, tid="": self._progress(stg, cur, tot, task_id=tid),
         )
 
-    def install_vanilla_or_loader(self, mc_version: str, loader: str = "vanilla", force: bool = False) -> str:
+    def install_vanilla_or_loader(self, mc_version: str, loader: str = "fabric", force: bool = False) -> str:
         """Install Minecraft version and optional mod loader using our native multi-mirror 12x parallel GameInstaller."""
         loader_clean = (loader or "vanilla").strip().lower()
         if not force:
@@ -1606,7 +1606,7 @@ class LauncherEngine:
                     inst["source"] = detected_loader
                     inst["launch_version"] = ""
                     self._save_instance(inst)
-            elif (self._config.get("last_loader", "vanilla") or "vanilla") == "vanilla":
+            elif (self._config.get("last_loader", "fabric") or "vanilla") == "vanilla":
                 self._config.set("last_loader", detected_loader)
 
         self._log(f"Installed mod '{title}'", "success")
@@ -1616,7 +1616,7 @@ class LauncherEngine:
             "title": title,
             "filename": safe_name,
             "mods_dir": str(mods_dir),
-            "loader": detected_loader or inst.get("loader") or self._config.get("last_loader", "vanilla"),
+            "loader": detected_loader or inst.get("loader") or self._config.get("last_loader", "fabric"),
             "mc_version": mc_version,
             "icon_url": icon_url,
         }
@@ -1891,7 +1891,7 @@ class LauncherEngine:
             self._save_instance(inst)
         else:
             target_mc = mc_version or self._config.get("last_version") or "1.21.4"
-            target_loader = loader or self._config.get("last_loader", "vanilla")
+            target_loader = loader or self._config.get("last_loader", "fabric")
             self._config.set("last_version", target_mc)
             self._config.set("last_loader", target_loader)
             game_dir = MINECRAFT_DIR
@@ -1926,7 +1926,7 @@ class LauncherEngine:
             "executablePath": java_exe,
             "jvmArguments": jvm_args,
             "launcherName": "vanilla",
-            "launcherVersion": "2.1.0",
+            "launcherVersion": "2.2.0",
             "gameDirectory": str(game_dir),
             "customResolution": True,
             "resolutionWidth": str(game_cfg.get("width", 1280)),
@@ -1975,7 +1975,7 @@ class LauncherEngine:
     def launch_game(
         self,
         mc_version: str = "",
-        loader: str = "vanilla",
+        loader: str = "fabric",
         server_address: str = "",
         on_start: Callable[[], None] | None = None,
         on_exit: Callable[[int], None] | None = None,
@@ -1990,7 +1990,7 @@ class LauncherEngine:
     def _launch_game_unlocked(
         self,
         mc_version: str = "",
-        loader: str = "vanilla",
+        loader: str = "fabric",
         server_address: str = "",
         on_start: Callable[[], None] | None = None,
         on_exit: Callable[[int], None] | None = None,
@@ -2600,7 +2600,7 @@ StartupWMClass=Obsidian Client
             "format": "obsidian-profile-v1",
             "name": inst.get("name", "Imported Profile"),
             "mc_version": inst.get("mc_version") or self._config.get("last_version", "1.21.4"),
-            "loader": inst.get("loader") or self._config.get("last_loader", "vanilla"),
+            "loader": inst.get("loader") or self._config.get("last_loader", "fabric"),
             "exported_at": int(time.time()),
         }
         files = 0

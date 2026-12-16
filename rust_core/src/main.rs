@@ -267,7 +267,7 @@ fn cmd_download_batch(args: &[String]) {
             .timeout_read(Duration::from_secs(30))
             .max_idle_connections(active_workers * 2)
             .max_idle_connections_per_host(active_workers)
-            .user_agent("ObsidianClient-RustCore/2.1.0")
+            .user_agent("ObsidianClient-RustCore/2.2.0")
             .build(),
     );
 
@@ -820,7 +820,7 @@ fn cmd_fetch_url(args: &[String]) {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_millis(6000.min(timeout_ms)))
         .timeout_read(Duration::from_millis(timeout_ms))
-        .user_agent("ObsidianClient/2.1.0 (Rust-Core)")
+        .user_agent("ObsidianClient/2.2.0 (Rust-Core)")
         .build();
     match agent.get(&url).call() {
         Ok(resp) => {
@@ -1970,7 +1970,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("version") => {
-            println!(r#"{{"name":"obsidian-core","version":"2.1.0","engine":"rust","capabilities":["download-batch","ping-servers","scan-mods","verify-files","fetch-url","hash-file","hash-batch","scan-packs","scan-worlds","archive-dir","safe-extract-zip","extract-natives","dir-stats","analyze-crash","clean-cache","scan-screenshots","tune-options","system-info","check-java-installs","prune-backups"]}}"#);
+            println!(r#"{{"name":"obsidian-core","version":"2.2.0","engine":"rust","capabilities":["download-batch","ping-servers","scan-mods","verify-files","fetch-url","hash-file","hash-batch","scan-packs","scan-worlds","archive-dir","safe-extract-zip","extract-natives","dir-stats","analyze-crash","clean-cache","scan-screenshots","tune-options","system-info","check-java-installs","prune-backups"]}}"#);
         }
         Some("download-batch") => cmd_download_batch(&args[1..]),
         Some("ping-servers") => cmd_ping_servers(&args[1..]),

@@ -1,8 +1,8 @@
-; Obsidian Client v2.1 — Windows NSIS System Installer
+; Obsidian Client v2.2 — Windows NSIS System Installer
 !include "MUI2.nsh"
 
 !define APP_NAME "Obsidian Client"
-!define APP_VERSION "2.1.0"
+!define APP_VERSION "2.2.0"
 !define APP_PUBLISHER "Obsidian Client"
 !define APP_EXE "ObsidianClient.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ObsidianClient"

@@ -1,10 +1,10 @@
 /* ==========================================================================
-   Obsidian Client v2.1 — Frontend Controller
+   Obsidian Client v2.2 — Frontend Controller
    ========================================================================== */
 
 const state = {
   appName: "Obsidian Client",
-  appVersion: "2.1.0",
+  appVersion: "2.2.0",
   instancesMeta: [],
   consoleAutoScroll: true,
   pwStep: 1,
@@ -422,12 +422,12 @@ function renderPlayTab() {
   $("hero-title").textContent = inst.name || "Obsidian Default";
   $("hero-source-badge").textContent = (inst.source || "vanilla").toUpperCase();
   $("hero-opt-badge").textContent = `${preset} OPTIMIZED`;
-  $("hero-subtitle").textContent = `${t("hero_ready_prefix", "Ready with Obsidian Boost Engine")} • ${(inst.loader || cfg.last_loader || "vanilla").toUpperCase()}`;
+  $("hero-subtitle").textContent = `${t("hero_ready_prefix", "Ready with Obsidian Boost Engine")} • ${(inst.loader || cfg.last_loader || "fabric").toUpperCase()}`;
 
   const mcVer = inst.mc_version || cfg.last_version || "1.21.4";
-  const loader = inst.loader || cfg.last_loader || "vanilla";
+  const loader = inst.loader || cfg.last_loader || "fabric";
   $("home-selected-version-pill").textContent = `MC ${mcVer}`;
-  if ($("lsp-loader-label")) $("lsp-loader-label").textContent = (loader || "vanilla").toUpperCase();
+  if ($("lsp-loader-label")) $("lsp-loader-label").textContent = (loader || "fabric").toUpperCase();
   const presetLabel = String(state.config?.optimization?.jvm_preset || "obsidian_ultra").replace(/_/g, " ").toUpperCase();
   const ramGb = ((Number(state.config?.java?.ram_mb || 4096)) / 1024).toFixed(1);
   if ($("hud-engine-val")) $("hud-engine-val").textContent = presetLabel;
@@ -451,7 +451,7 @@ function renderPlayTab() {
   (cfg.instances || []).forEach((item) => {
     const opt = document.createElement("option");
     opt.value = item.id;
-    opt.textContent = `${item.name} (${item.mc_version || "Latest"} • ${item.loader || "vanilla"})`;
+    opt.textContent = `${item.name} (${item.mc_version || "Latest"} • ${item.loader || "fabric"})`;
     opt.selected = item.id === inst.id;
     instSel.appendChild(opt);
   });
@@ -480,7 +480,7 @@ function renderPlayTab() {
   const activeModCount = Number(activeMeta.mod_count ?? 0);
   if ($("cc-profile")) $("cc-profile").textContent = inst.name || "Obsidian Default";
   if ($("cc-version")) $("cc-version").textContent = mcVer;
-  if ($("cc-loader")) $("cc-loader").textContent = (loader || "vanilla").toUpperCase();
+  if ($("cc-loader")) $("cc-loader").textContent = (loader || "fabric").toUpperCase();
   if ($("cc-mods")) $("cc-mods").textContent = `${activeModCount} Installed`;
 
   // Rich Profiles & Modpacks Grid
@@ -498,7 +498,7 @@ function renderPlayTab() {
         <img class="inst-icon" src="${escapeHtml(item.icon || "icons/obsidian.svg")}" alt="" onerror="this.src='icons/obsidian.svg'" />
         <div class="inst-meta">
           <strong>${escapeHtml(item.name)}</strong>
-          <span class="muted">${escapeHtml(item.mc_version || "Latest")} • ${escapeHtml((item.loader || "vanilla").toUpperCase())}</span>
+          <span class="muted">${escapeHtml(item.mc_version || "Latest")} • ${escapeHtml((item.loader || "fabric").toUpperCase())}</span>
         </div>
         ${item.id === inst.id ? '<span class="pill-tag accent-pill">Active</span>' : ""}
       </div>
@@ -1442,7 +1442,7 @@ function formatDownloads(n) {
 function syncModhubTargetBar() {
   const inst = getActiveInstance();
   const mc = inst.mc_version || state.config?.last_version || "1.21.4";
-  const ldr = (inst.loader || state.config?.last_loader || "vanilla").toUpperCase();
+  const ldr = (inst.loader || state.config?.last_loader || "fabric").toUpperCase();
   if ($("modhub-target-label")) {
     $("modhub-target-label").textContent = `${inst.name || "Obsidian Default"} • MC ${mc} • ${ldr}`;
   }
@@ -1653,6 +1653,38 @@ function debounce(fn, ms = 120) {
   };
 }
 
+function _drawTexturedTri(ctx, img, sx0, sy0, sx1, sy1, sx2, sy2, x0, y0, x1, y1, x2, y2, shade) {
+  const denom = (sx0 - sx2) * (sy1 - sy2) - (sx1 - sx2) * (sy0 - sy2);
+  if (Math.abs(denom) < 1e-6) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.closePath();
+  ctx.clip();
+
+  const a = ((x0 - x2) * (sy1 - sy2) - (x1 - x2) * (sy0 - sy2)) / denom;
+  const b = ((y0 - y2) * (sy1 - sy2) - (y1 - y2) * (sy0 - sy2)) / denom;
+  const c = ((sx0 - sx2) * (x1 - x2) - (sx1 - sx2) * (x0 - x2)) / denom;
+  const d = ((sx0 - sx2) * (y1 - y2) - (sx1 - sx2) * (y0 - y2)) / denom;
+  const e = x2 - a * sx2 - c * sy2;
+  const f = y2 - b * sx2 - d * sy2;
+
+  ctx.transform(a, b, c, d, e, f);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(img, 0, 0);
+  if (shade > 0.01) {
+    ctx.fillStyle = `rgba(0, 0, 0, ${shade.toFixed(2)})`;
+    const minX = Math.min(sx0, sx1, sx2) - 0.5;
+    const minY = Math.min(sy0, sy1, sy2) - 0.5;
+    const maxX = Math.max(sx0, sx1, sx2) + 0.5;
+    const maxY = Math.max(sy0, sy1, sy2) + 0.5;
+    ctx.fillRect(minX, minY, maxX - minX, maxY - minY);
+  }
+  ctx.restore();
+}
+
 function drawSkinFull(canvas, dataUrl, model = "classic", backOrYaw = false) {
   if (!canvas || !dataUrl) return;
   const ctx = canvas.getContext("2d");
@@ -1660,79 +1692,95 @@ function drawSkinFull(canvas, dataUrl, model = "classic", backOrYaw = false) {
 
   getCachedImage(dataUrl, (img) => {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    const yaw = typeof backOrYaw === "number" ? backOrYaw : (backOrYaw ? Math.PI : -0.35);
-    const norm = ((yaw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-    const isBack = norm > Math.PI * 0.5 && norm < Math.PI * 1.5;
-    const cosY = Math.cos(yaw);
-    const sinY = Math.sin(yaw);
-    const faceScale = Math.max(0.28, Math.abs(cosY));
-    const sideWidthFactor = Math.abs(sinY) * 0.52;
-    const sideDir = sinY >= 0 ? 1 : -1;
+    const yaw = typeof backOrYaw === "number" ? backOrYaw : (backOrYaw ? Math.PI : -0.45);
+    const pitch = typeof state.studioSkinPitch === "number" ? state.studioSkinPitch : 0.14;
+    const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+    const cosX = Math.cos(pitch), sinX = Math.sin(pitch);
 
-    const s = Math.floor(Math.min(canvas.width / 22, canvas.height / 35));
-    const cx = Math.floor(canvas.width / 2);
-    const armW = model === "slim" ? 3 : 4;
-    const is64 = img.height >= 64;
+    const W = canvas.width, H = canvas.height;
+    const scale = Math.min(W / 24, H / 38);
+    const fov = 95;
+    const camZ = 82;
+    const cx = W * 0.5, cy = H * 0.52;
 
-    // Ground contact shadow
-    ctx.fillStyle = "rgba(0, 0, 0, 0.32)";
-    ctx.beginPath();
-    ctx.ellipse(cx, 33.4 * s, 7.5 * s, 1.8 * s, 0, 0, Math.PI * 2);
-    ctx.fill();
+    const project = (x, y, z) => {
+      // Rotate Y (yaw), then X (pitch)
+      const rx = x * cosY - z * sinY;
+      const rz1 = x * sinY + z * cosY;
+      const ry = y * cosX - rz1 * sinX;
+      const rz = y * sinX + rz1 * cosX;
+      const k = (fov / (camZ - rz)) * scale;
+      return { x: cx + rx * k, y: cy + ry * k, z: rz };
+    };
 
-    // Helper to draw a 3D box (front/back face + shaded side face)
-    const drawBox = (xOff, yTop, wUnits, hUnits, dUnits, fRect, sRect, hatRect = null) => {
-      const fw = Math.max(2, Math.round(wUnits * s * faceScale));
-      const sw = Math.round(dUnits * s * sideWidthFactor);
-      const fh = Math.round(hUnits * s);
-      const xCenter = cx + Math.round(xOff * s * faceScale);
-      const fx = Math.round(xCenter - fw / 2);
-      const fy = Math.round(yTop * s);
-
-      // Side face (shaded darker for real 3D depth)
-      if (sw >= 2 && sRect) {
-        const sx = sideDir > 0 ? fx + fw : fx - sw;
-        ctx.drawImage(img, sRect[0], sRect[1], sRect[2], sRect[3], sx, fy, sw, fh);
-        ctx.fillStyle = "rgba(0, 0, 0, 0.26)";
-        ctx.fillRect(sx, fy, sw, fh);
-      }
-
-      // Main front/back face
-      ctx.drawImage(img, fRect[0], fRect[1], fRect[2], fRect[3], fx, fy, fw, fh);
-
-      // Optional 2nd layer (hat/jacket)
-      if (hatRect) {
-        const pad = Math.max(1, Math.round(s * 0.28));
-        ctx.drawImage(img, hatRect[0], hatRect[1], hatRect[2], hatRect[3], fx - pad, fy - pad, fw + pad * 2, fh + pad * 2);
+    const faces = [];
+    const addBox = (bx, by, bz, bw, bh, bd, u, v, inflate = 0, isOverlay = false) => {
+      const hx = bw * 0.5 + inflate, hy = bh * 0.5 + inflate, hz = bd * 0.5 + inflate;
+      const pts = [
+        project(bx - hx, by - hy, bz + hz), // 0: FTL
+        project(bx + hx, by - hy, bz + hz), // 1: FTR
+        project(bx + hx, by + hy, bz + hz), // 2: FBR
+        project(bx - hx, by + hy, bz + hz), // 3: FBL
+        project(bx - hx, by - hy, bz - hz), // 4: BTL
+        project(bx + hx, by - hy, bz - hz), // 5: BTR
+        project(bx + hx, by + hy, bz - hz), // 6: BBR
+        project(bx - hx, by + hy, bz - hz), // 7: BBL
+      ];
+      // Standard Minecraft UV box layout: [u, v, bw, bh, bd]
+      const quads = [
+        { idx: [0, 1, 2, 3], uv: [u + bd, v + bd, bw, bh], shade: 0.00 },                 // Front
+        { idx: [5, 4, 7, 6], uv: [u + bd + bw + bd, v + bd, bw, bh], shade: 0.18 },       // Back
+        { idx: [4, 0, 3, 7], uv: [u, v + bd, bd, bh], shade: 0.14 },                      // Left
+        { idx: [1, 5, 6, 2], uv: [u + bd + bw, v + bd, bd, bh], shade: 0.14 },            // Right
+        { idx: [4, 5, 1, 0], uv: [u + bd, v, bw, bd], shade: 0.00 },                      // Top
+        { idx: [3, 2, 6, 7], uv: [u + bd + bw, v, bw, bd], shade: 0.28 },                 // Bottom
+      ];
+      for (const q of quads) {
+        const p0 = pts[q.idx[0]], p1 = pts[q.idx[1]], p2 = pts[q.idx[2]], p3 = pts[q.idx[3]];
+        // Backface culling in screen space (signed area)
+        const cross = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
+        if (!isOverlay && cross <= 0) continue;
+        const avgZ = (p0.z + p1.z + p2.z + p3.z) * 0.25 + (isOverlay ? 0.08 : 0);
+        faces.push({ p0, p1, p2, p3, uv: q.uv, shade: q.shade, z: avgZ });
       }
     };
 
-    // Legs
-    const legF = isBack ? [12, 20, 4, 12] : [4, 20, 4, 12];
-    const legS = [0, 20, 4, 12];
-    drawBox(-2, 21.5, 4, 11.5, 4, legF, legS, is64 ? [isBack ? 12 : 4, 36, 4, 12] : null);
-    drawBox(2, 21.5, 4, 11.5, 4, is64 ? [isBack ? 28 : 20, 52, 4, 12] : legF, legS);
+    const armW = model === "slim" ? 3 : 4;
+    const is64 = img.height >= 64;
+    const armX = 4 + armW * 0.5;
 
-    // Torso
-    const bodyF = isBack ? [32, 20, 8, 12] : [20, 20, 8, 12];
-    const bodyS = [16, 20, 4, 12];
-    drawBox(0, 9.8, 8, 11.8, 4, bodyF, bodyS, is64 ? [isBack ? 32 : 20, 36, 8, 12] : null);
+    // Ground contact shadow
+    ctx.fillStyle = "rgba(0, 0, 0, 0.34)";
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 16.5 * scale, 7.2 * scale, 1.9 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
 
-    // Arms
-    const armF = isBack ? [52, 20, armW, 12] : [44, 20, armW, 12];
-    const armS = [40, 20, 4, 12];
-    const armOff = 4 + armW / 2;
-    drawBox(-armOff, 9.8, armW, 11.5, 4, armF, armS, is64 ? [isBack ? 52 : 44, 36, armW, 12] : null);
-    drawBox(armOff, 9.8, armW, 11.5, 4, is64 ? [isBack ? 44 : 36, 52, armW, 12] : armF, armS);
+    // Base limbs (centered around Y=0 at waist/chest)
+    addBox(0, -12, 0, 8, 8, 8, 0, 0, 0, false);                  // Head
+    addBox(0, -2, 0, 8, 12, 4, 16, 16, 0, false);                // Torso
+    addBox(-armX, -2, 0, armW, 12, 4, 40, 16, 0, false);         // Right Arm
+    addBox(armX, -2, 0, armW, 12, 4, is64 ? 32 : 40, is64 ? 48 : 16, 0, false); // Left Arm
+    addBox(-2, 10, 0, 4, 12, 4, 0, 16, 0, false);                // Right Leg
+    addBox(2, 10, 0, 4, 12, 4, is64 ? 16 : 0, is64 ? 48 : 16, 0, false); // Left Leg
 
-    // Head + Hat 2nd layer
-    const headF = isBack ? [24, 8, 8, 8] : [8, 8, 8, 8];
-    const headS = [0, 8, 8, 8];
-    const hatF = isBack ? [56, 8, 8, 8] : [40, 8, 8, 8];
-    drawBox(0, 1.8, 8, 8, 8, headF, headS, hatF);
+    // 2nd Outer Layers (Hat, Jacket, Sleeves, Pants)
+    addBox(0, -12, 0, 8, 8, 8, 32, 0, 0.45, true);               // Hat
+    if (is64) {
+      addBox(0, -2, 0, 8, 12, 4, 16, 32, 0.28, true);            // Jacket
+      addBox(-armX, -2, 0, armW, 12, 4, 40, 32, 0.26, true);     // Right Sleeve
+      addBox(armX, -2, 0, armW, 12, 4, 48, 48, 0.26, true);      // Left Sleeve
+      addBox(-2, 10, 0, 4, 12, 4, 0, 32, 0.26, true);            // Right Pants
+      addBox(2, 10, 0, 4, 12, 4, 0, 48, 0.26, true);             // Left Pants
+    }
+
+    faces.sort((a, b) => a.z - b.z);
+    for (const f of faces) {
+      const [u, v, uw, vh] = f.uv;
+      _drawTexturedTri(ctx, img, u, v, u + uw, v, u + uw, v + vh, f.p0.x, f.p0.y, f.p1.x, f.p1.y, f.p2.x, f.p2.y, f.shade);
+      _drawTexturedTri(ctx, img, u, v, u + uw, v + vh, u, v + vh, f.p0.x, f.p0.y, f.p2.x, f.p2.y, f.p3.x, f.p3.y, f.shade);
+    }
   });
 }
-
 function drawSkinHead(canvas, dataUrl) {
   if (!canvas || !dataUrl) return;
   const ctx = canvas.getContext("2d");
@@ -1845,16 +1893,22 @@ function wireSkinDragRotation(canvasId, yawKey) {
   if (!cv) return;
   let dragging = false;
   let lastX = 0;
+  let lastY = 0;
+  if (typeof state.studioSkinPitch !== "number") state.studioSkinPitch = 0.14;
   cv.addEventListener("pointerdown", (e) => {
     dragging = true;
     lastX = e.clientX;
+    lastY = e.clientY;
     cv.setPointerCapture?.(e.pointerId);
   });
   cv.addEventListener("pointermove", (e) => {
     if (!dragging) return;
     const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
     lastX = e.clientX;
+    lastY = e.clientY;
     state[yawKey] += dx * 0.018;
+    state.studioSkinPitch = Math.max(-0.55, Math.min(0.55, (state.studioSkinPitch || 0.14) + dy * 0.012));
     renderSkinsTab();
   });
   const stop = () => { dragging = false; };
@@ -1866,7 +1920,7 @@ function openEditProfileModal(item) {
   state.editProfileId = item.id;
   if ($("edit-prof-name")) $("edit-prof-name").value = item.name || "";
   if ($("edit-prof-version")) $("edit-prof-version").value = item.mc_version || state.config?.last_version || "1.21.4";
-  if ($("edit-prof-loader")) $("edit-prof-loader").value = item.loader || "vanilla";
+  if ($("edit-prof-loader")) $("edit-prof-loader").value = item.loader || "fabric";
   $("profile-edit-modal")?.classList.remove("hidden");
 }
 
@@ -2215,7 +2269,7 @@ async function triggerLaunch() {
   if (!api() || state.launching || state.gameRunning) return;
   state.launching = true;
   const mcVer = $("play-version-select")?.value || getActiveInstance().mc_version || "1.21.4";
-  const loader = $("play-loader-select")?.value || getActiveInstance().loader || "vanilla";
+  const loader = $("play-loader-select")?.value || getActiveInstance().loader || "fabric";
   const server = $("play-server-select")?.value || "";
 
   $("launch-dock")?.classList.add("launching");
@@ -3504,7 +3558,7 @@ async function reloadBootstrapConfig() {
   if (!api()) return;
   const boot = await api().get_bootstrap_state();
   state.appName = boot.app_name || "Obsidian Client";
-  state.appVersion = boot.app_version || "2.1.0";
+  state.appVersion = boot.app_version || "2.2.0";
   state.config = boot.config;
   state.translations = boot.translations || state.translations;
   state.accentColors = boot.accent_colors || {};
@@ -4161,7 +4215,7 @@ function wireShiftGuiEvents() {
 }
 
 
-// --- v2.1 Discord RPC & GitHub Self-Updater ---
+// --- v2.2 Discord RPC & GitHub Self-Updater ---
 let __pendingUpdateAsset = null;
 
 async function syncDiscordRpcSettings() {
