@@ -707,3 +707,21 @@ def rust_tune_options(options_path: Path, kv: dict[str, str]) -> dict[str, Any] 
         return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def rust_system_info() -> dict[str, Any] | None:
+    """Return fast native OS/arch/CPU/RAM telemetry via Rust core if available."""
+    return _run_rust_json(["system-info"], timeout=5)
+
+
+def rust_check_java_installs(dirs: list[Path | str]) -> dict[str, Any] | None:
+    """Scan Java installation directories via Rust core if available."""
+    str_dirs = [str(d) for d in dirs if d]
+    if not str_dirs:
+        return {"installs": []}
+    return _run_rust_json(["check-java-installs", *str_dirs], timeout=10)
+
+
+def rust_prune_backups(backups_dir: Path | str, keep: int = 5) -> dict[str, Any] | None:
+    """Prune old backup archives keeping the newest `keep` files via Rust core."""
+    return _run_rust_json(["prune-backups", str(backups_dir), str(max(1, int(keep)))], timeout=10)

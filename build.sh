@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Obsidian Client v2 — All-in-One Setup, Compile, Test & Package Script
+# Obsidian Client v2.1 — All-in-One Fast Setup, Compile, Test & Package Script
 # 1. Installs system dependencies (Fedora/Debian/Ubuntu/Arch/openSUSE)
 # 2. Installs & configures Rust + Cargo (+ Windows GNU target)
-# 3. Sets up Python .venv + requirements + PyInstaller
-# 4. Compiles native Rust core (obsidian-core & obsidian-core.exe)
+# 3. Sets up cached Python .venv + requirements + PyInstaller
+# 4. Runs Rust tests & compiles native Rust core (obsidian-core & .exe)
 # 5. Runs dev.py doctor & all unit/JS/CSS/shell tests
-# 6. Builds portable Linux AppImage & Windows EXE (native/WSL/Wine)
+# 6. Builds smaller portable Linux AppImage & Windows EXE (native/WSL/Wine)
 # ==============================================================================
 set -euo pipefail
 
@@ -17,15 +17,17 @@ SKIP_SYSDEPS=0
 SKIP_TESTS=0
 BUILD_APPIMAGE=1
 BUILD_EXE=1
+CLEAN_BUILD=0
 
 for arg in "$@"; do
   case "$arg" in
-    --skip-sysdeps) SKIP_SYSDEPS=1 ;;
-    --skip-tests)   SKIP_TESTS=1 ;;
+    --skip-sysdeps)  SKIP_SYSDEPS=1 ;;
+    --skip-tests)    SKIP_TESTS=1 ;;
     --appimage-only) BUILD_EXE=0 ;;
     --exe-only)      BUILD_APPIMAGE=0 ;;
+    --clean)         CLEAN_BUILD=1 ;;
     -h|--help)
-      echo "Usage: bash build.sh [--skip-sysdeps] [--skip-tests] [--appimage-only] [--exe-only]"
+      echo "Usage: bash build.sh [--skip-sysdeps] [--skip-tests] [--appimage-only] [--exe-only] [--clean]"
       exit 0
       ;;
     *)
@@ -34,6 +36,9 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+export OBSIDIAN_CLEAN_BUILD="$CLEAN_BUILD"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
 log()  { echo -e "\n\033[1;35m[Obsidian Build]\033[0m $*"; }
 warn() { echo -e "\033[1;33m[Obsidian Warn]\033[0m $*"; }
@@ -115,7 +120,7 @@ setup_rust() {
 }
 
 # ------------------------------------------------------------------------------
-# 3. Setup Python Virtual Environment & Dependencies
+# 3. Setup Python Virtual Environment & Dependencies (Cached)
 # ------------------------------------------------------------------------------
 setup_python() {
   log "Setting up Python virtual environment (.venv)..."
@@ -125,9 +130,15 @@ setup_python() {
   fi
   # shellcheck disable=SC1091
   source .venv/bin/activate
-  python -m pip install --upgrade pip
-  python -m pip install -r requirements.txt
-  python -m pip install pyinstaller
+  local REQ_HASH STAMP_FILE
+  REQ_HASH="$(sha256sum requirements.txt | awk '{print $1}')"
+  STAMP_FILE=".venv/.deps_stamp"
+  if [ "$CLEAN_BUILD" -eq 1 ] || [ ! -f "$STAMP_FILE" ] || [ "$(cat "$STAMP_FILE" 2>/dev/null || true)" != "$REQ_HASH" ] || ! python -m PyInstaller --version >/dev/null 2>&1; then
+    python -m pip install --disable-pip-version-check --no-warn-script-location -r requirements.txt pyinstaller
+    printf '%s' "$REQ_HASH" > "$STAMP_FILE"
+  else
+    ok "Python dependencies cached (requirements.txt unchanged)."
+  fi
   ok "Python ready: $(python --version)"
 }
 
@@ -142,6 +153,19 @@ has_windows_rust_target() {
 
 compile_rust() {
   mkdir -p "$ROOT_DIR/bin"
+
+  if [ "$SKIP_TESTS" -eq 0 ]; then
+    local RUST_HASH RUST_STAMP
+    RUST_HASH="$(sha256sum "$ROOT_DIR/rust_core/src/main.rs" "$ROOT_DIR/rust_core/Cargo.toml" | sha256sum | awk '{print $1}')"
+    RUST_STAMP="$ROOT_DIR/rust_core/.rust_test_stamp"
+    if [ "$CLEAN_BUILD" -eq 1 ] || [ ! -f "$RUST_STAMP" ] || [ "$(cat "$RUST_STAMP" 2>/dev/null || true)" != "$RUST_HASH" ]; then
+      log "Running native Rust unit tests (cargo test)..."
+      (cd "$ROOT_DIR/rust_core" && cargo test)
+      printf '%s' "$RUST_HASH" > "$RUST_STAMP"
+    else
+      ok "Rust tests cached (rust_core unchanged)."
+    fi
+  fi
 
   log "Compiling obsidian-core (release) for Linux..."
   (cd "$ROOT_DIR/rust_core" && cargo build --release)
@@ -185,7 +209,7 @@ package_appimage() {
     return 0
   fi
   log "Building portable Linux AppImage..."
-  bash "$ROOT_DIR/build_appimage.sh"
+  OBSIDIAN_SKIP_RUST_BUILD=1 bash "$ROOT_DIR/build_appimage.sh"
 }
 
 # ------------------------------------------------------------------------------
@@ -232,10 +256,17 @@ package_exe() {
     fi
 
     if wine python --version >/dev/null 2>&1; then
+      local REQ_HASH WIN_STAMP PYI_FLAGS
+      REQ_HASH="$(sha256sum requirements.txt | awk '{print $1}')"
+      WIN_STAMP="$WINEPREFIX/.deps_stamp"
+      if [ "$CLEAN_BUILD" -eq 1 ] || [ ! -f "$WIN_STAMP" ] || [ "$(cat "$WIN_STAMP" 2>/dev/null || true)" != "$REQ_HASH" ]; then
+        wine python -m pip install --disable-pip-version-check --no-warn-script-location -r requirements.txt pyinstaller
+        printf '%s' "$REQ_HASH" > "$WIN_STAMP"
+      fi
+      PYI_FLAGS=("--noconfirm")
+      [ "$CLEAN_BUILD" -eq 1 ] && PYI_FLAGS+=("--clean")
       log "Building Windows executable via Wine + PyInstaller ($(wine python --version | tr -d '\r'))..."
-      wine python -m pip install --upgrade pip
-      wine python -m pip install -r requirements.txt pyinstaller
-      wine python -m PyInstaller --noconfirm --clean ObsidianClient.spec
+      wine python -m PyInstaller "${PYI_FLAGS[@]}" ObsidianClient.spec
       if [ -f "$ROOT_DIR/dist/ObsidianClient.exe" ]; then
         ok "Built Windows executable: $ROOT_DIR/dist/ObsidianClient.exe"
         return 0

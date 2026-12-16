@@ -1,4 +1,4 @@
-"""Comprehensive offline test suite for Obsidian Client v2 (Linux AppImage + Windows + Adaptive PC Tuning)."""
+"""Comprehensive offline test suite for Obsidian Client v2.1 (Linux AppImage + Windows + Adaptive PC Tuning)."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ class TestObsidianClientIntegrity(unittest.TestCase):
         from launcher.apis import USER_AGENT
 
         self.assertEqual(__app_name__, "Obsidian Client")
-        self.assertEqual(__version__, "2.0.0")
-        self.assertIn("ObsidianClient/2.0.0", USER_AGENT)
+        self.assertEqual(__version__, "2.1.0")
+        self.assertIn("ObsidianClient/2.1.0", USER_AGENT)
 
         html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
         css = (ROOT / "ui" / "styles.css").read_text(encoding="utf-8")
@@ -696,7 +696,7 @@ class TestObsidianClientIntegrity(unittest.TestCase):
 
     def test_project_polish_readme_rust_toml_and_batch_rendering(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("Obsidian Client v2", readme)
+        self.assertIn("Obsidian Client v2.1", readme)
         self.assertNotIn("v3.1", readme)
 
         rs = (ROOT / "rust_core" / "src" / "main.rs").read_text(encoding="utf-8")

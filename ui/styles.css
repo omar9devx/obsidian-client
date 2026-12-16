@@ -883,7 +883,7 @@ html[data-theme="light"] .accent-pill { color: var(--accent-hover); }
 
 /* Modals, 6-Step Wizard & Toasts */
 .modal-overlay {
-  position: fixed; inset: 0; z-index: 1000; background: rgba(4, 5, 9, 0.76); backdrop-filter: blur(8px);
+  position: fixed; inset: 0; z-index: 1000; background: rgba(4, 5, 9, 0.76); backdrop-filter: blur(6px);
   display: flex; align-items: center; justify-content: center; padding: 20px;
 }
 .modal-card, .wizard-card {
@@ -3157,7 +3157,7 @@ body.game-running #btn-kill {
   inset: 0;
   z-index: 1200;
   background: rgba(5, 6, 11, 0.74);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3607,8 +3607,8 @@ textarea:focus-visible {
 }
 
 .hero-badges .pill-tag {
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
@@ -3958,4 +3958,38 @@ html[data-perf="lite"] .modal-card {
 
 html[data-perf="lite"] .penguin-actor {
   filter: none !important;
+}
+
+/* ============================================================================
+   OBSIDIAN CLIENT v2.1 — LIGHTWEIGHT UI & GPU COMPOSITING OPTIMIZATION
+   ============================================================================ */
+.tab-panel {
+  contain: layout style;
+}
+.tab-panel:not(.active) {
+  content-visibility: hidden;
+}
+.card, .panel, .mod-card, .glass-card {
+  contain: layout style;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Subtle v2.1 Launcher Polish — Crisp Specular Rims & Thin Scrollbars */
+.card, .panel, .glass-card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.26);
+}
+.btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(145, 97, 255, 0.34);
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(145, 97, 255, 0.45) transparent;
 }

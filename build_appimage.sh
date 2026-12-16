@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Obsidian Client v2 — Portable Linux AppImage Builder (x86_64 & aarch64)
+# Obsidian Client v2.1 — Portable Linux AppImage Builder (x86_64 & aarch64)
 # Produces: dist/ObsidianClient-<arch>.AppImage
 # ==============================================================================
 set -euo pipefail
@@ -17,22 +17,35 @@ else
   APPIMAGETOOL_ARCH="$ARCH"
 fi
 
-echo "🔨 Building Obsidian Client Linux AppImage for ${APPIMAGETOOL_ARCH}..."
+echo "🔨 Building Obsidian Client v2.1 Linux AppImage for ${APPIMAGETOOL_ARCH}..."
 
-# 1. Ensure venv + PyInstaller
+# 1. Ensure venv + PyInstaller (cached via requirements.txt sha256 stamp for fast rebuilds)
 if [ ! -f ".venv/bin/activate" ]; then
   rm -rf .venv
   python3 -m venv --system-site-packages .venv
 fi
+# shellcheck disable=SC1091
 source .venv/bin/activate
-pip install --upgrade pip pyinstaller
-pip install -r requirements.txt
 
-# 1.5 Build native Rust core so it is bundled internally inside the AppImage
-bash ./build_rust_core.sh || true
+REQ_HASH="$(sha256sum requirements.txt | awk '{print $1}')"
+STAMP_FILE=".venv/.deps_stamp"
+if [ ! -f "$STAMP_FILE" ] || [ "$(cat "$STAMP_FILE" 2>/dev/null || true)" != "$REQ_HASH" ] || ! python -m PyInstaller --version >/dev/null 2>&1; then
+  pip install --upgrade pip pyinstaller
+  pip install -r requirements.txt
+  printf '%s' "$REQ_HASH" > "$STAMP_FILE"
+fi
 
-# 2. Build standalone Linux binary via PyInstaller
-pyinstaller --clean --noconfirm ObsidianClient.spec
+# 1.5 Build native Rust core unless already built by build.sh
+if [ "${OBSIDIAN_SKIP_RUST_BUILD:-0}" -ne 1 ]; then
+  bash ./build_rust_core.sh || true
+fi
+
+# 2. Build standalone Linux binary via PyInstaller (incremental cache by default; pass --clean to wipe)
+PYI_FLAGS=("--noconfirm")
+if [ "${OBSIDIAN_CLEAN_BUILD:-0}" -eq 1 ]; then
+  PYI_FLAGS+=("--clean")
+fi
+pyinstaller "${PYI_FLAGS[@]}" ObsidianClient.spec
 
 # 3. Assemble AppDir
 APPDIR="build/ObsidianClient.AppDir"
@@ -41,6 +54,7 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPD
 
 cp -f dist/ObsidianClient "$APPDIR/usr/bin/ObsidianClient"
 chmod +x "$APPDIR/usr/bin/ObsidianClient"
+command -v strip >/dev/null 2>&1 && strip --strip-unneeded "$APPDIR/usr/bin/ObsidianClient" 2>/dev/null || true
 
 cp -f ui/icons/obsidian-256.png "$APPDIR/obsidian-client.png"
 cp -f ui/icons/obsidian-256.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/obsidian-client.png"
@@ -70,10 +84,13 @@ if [ -z "$APPIMAGETOOL_BIN" ]; then
   fi
 fi
 
-# 5. Package AppImage (works even in Docker/CI without FUSE via APPIMAGE_EXTRACT_AND_RUN=1)
+# 5. Package AppImage with fast zstd compression (fallback to default if unsupported)
 OUTPUT_APPIMAGE="dist/ObsidianClient-${APPIMAGETOOL_ARCH}.AppImage"
-ARCH="${APPIMAGETOOL_ARCH}" APPIMAGE_EXTRACT_AND_RUN=1 \
-  "$APPIMAGETOOL_BIN" "$APPDIR" "$OUTPUT_APPIMAGE"
+if ! ARCH="${APPIMAGETOOL_ARCH}" APPIMAGE_EXTRACT_AND_RUN=1 \
+  "$APPIMAGETOOL_BIN" --comp zstd "$APPDIR" "$OUTPUT_APPIMAGE" 2>/dev/null; then
+  ARCH="${APPIMAGETOOL_ARCH}" APPIMAGE_EXTRACT_AND_RUN=1 \
+    "$APPIMAGETOOL_BIN" "$APPDIR" "$OUTPUT_APPIMAGE"
+fi
 
 chmod +x "$OUTPUT_APPIMAGE"
 echo "✅ Built portable Linux AppImage: ${OUTPUT_APPIMAGE}"

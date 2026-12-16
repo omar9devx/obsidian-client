@@ -16,8 +16,8 @@ class TestLatencyAndFpsImprovements(unittest.TestCase):
 
     def test_linux_env_lowers_audio_and_input_latency(self):
         _cmd, env, _boosts = fps_optimizer.build_linux_launch_env_and_cmd(["java"], force_linux=True)
-        self.assertEqual(env.get("PIPEWIRE_LATENCY"), "256/48000")
-        self.assertEqual(env.get("PULSE_LATENCY_MSEC"), "20")
+        self.assertEqual(env.get("PIPEWIRE_LATENCY"), "128/48000")
+        self.assertEqual(env.get("PULSE_LATENCY_MSEC"), "15")
         self.assertEqual(env.get("ANV_QUEUE_THREAD_DISABLE"), "0")
         self.assertEqual(env.get("SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS"), "0")
 

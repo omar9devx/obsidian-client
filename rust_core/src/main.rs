@@ -267,7 +267,7 @@ fn cmd_download_batch(args: &[String]) {
             .timeout_read(Duration::from_secs(30))
             .max_idle_connections(active_workers * 2)
             .max_idle_connections_per_host(active_workers)
-            .user_agent("ObsidianClient-RustCore/2.0.0")
+            .user_agent("ObsidianClient-RustCore/2.1.0")
             .build(),
     );
 
@@ -820,7 +820,7 @@ fn cmd_fetch_url(args: &[String]) {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_millis(6000.min(timeout_ms)))
         .timeout_read(Duration::from_millis(timeout_ms))
-        .user_agent("ObsidianClient/2.0.0 (Rust-Core)")
+        .user_agent("ObsidianClient/2.1.0 (Rust-Core)")
         .build();
     match agent.get(&url).call() {
         Ok(resp) => {
@@ -1866,11 +1866,111 @@ fn cmd_tune_options(args: &[String]) {
     println!("{}", out);
 }
 
+
+fn cmd_system_info(_args: &[String]) {
+    let os = env::consts::OS;
+    let arch = env::consts::ARCH;
+    let cpu_cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let mut total_ram_mb: u64 = 0;
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
+            for line in meminfo.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    if let Some(kb_str) = rest.split_whitespace().next() {
+                        if let Ok(kb) = kb_str.parse::<u64>() {
+                            total_ram_mb = kb / 1024;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    let out = serde_json::json!({
+        "os": os,
+        "arch": arch,
+        "cpu_cores": cpu_cores,
+        "total_ram_mb": total_ram_mb
+    });
+    println!("{}", out);
+}
+
+fn cmd_check_java_installs(args: &[String]) {
+    let mut found: Vec<serde_json::Value> = Vec::new();
+    for dir_str in args {
+        let root = Path::new(dir_str);
+        if !root.is_dir() {
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let rel = p.join("release");
+                let java_bin = if cfg!(windows) {
+                    p.join("bin").join("java.exe")
+                } else {
+                    p.join("bin").join("java")
+                };
+                if !java_bin.is_file() {
+                    continue;
+                }
+                let mut ver = String::new();
+                if let Ok(txt) = fs::read_to_string(&rel) {
+                    for line in txt.lines() {
+                        if let Some(v) = line.strip_prefix("JAVA_VERSION=") {
+                            ver = v.trim().trim_matches('"').to_string();
+                            break;
+                        }
+                    }
+                }
+                found.push(serde_json::json!({
+                    "home": p.to_string_lossy(),
+                    "java_bin": java_bin.to_string_lossy(),
+                    "version": ver
+                }));
+            }
+        }
+    }
+    println!("{}", serde_json::json!({ "installs": found }));
+}
+
+fn cmd_prune_backups(args: &[String]) {
+    let dir = args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let keep: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(5);
+    if !dir.is_dir() {
+        println!("{}", serde_json::json!({ "removed": 0, "kept": 0 }));
+        return;
+    }
+    let mut items: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                let mtime = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                items.push((mtime, p));
+            }
+        }
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut removed = 0usize;
+    for (_, p) in items.iter().skip(keep) {
+        if fs::remove_file(p).is_ok() {
+            removed += 1;
+        }
+    }
+    let kept = items.len().saturating_sub(removed);
+    println!("{}", serde_json::json!({ "removed": removed, "kept": kept }));
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("version") => {
-            println!(r#"{{"name":"obsidian-core","version":"2.0.0","engine":"rust","capabilities":["download-batch","ping-servers","scan-mods","verify-files","fetch-url","hash-file","hash-batch","scan-packs","scan-worlds","archive-dir","safe-extract-zip","extract-natives","dir-stats","analyze-crash","clean-cache","scan-screenshots","tune-options"]}}"#);
+            println!(r#"{{"name":"obsidian-core","version":"2.1.0","engine":"rust","capabilities":["download-batch","ping-servers","scan-mods","verify-files","fetch-url","hash-file","hash-batch","scan-packs","scan-worlds","archive-dir","safe-extract-zip","extract-natives","dir-stats","analyze-crash","clean-cache","scan-screenshots","tune-options","system-info","check-java-installs","prune-backups"]}}"#);
         }
         Some("download-batch") => cmd_download_batch(&args[1..]),
         Some("ping-servers") => cmd_ping_servers(&args[1..]),
@@ -1889,6 +1989,9 @@ fn main() {
         Some("clean-cache") => cmd_clean_cache(&args[1..]),
         Some("scan-screenshots") => cmd_scan_screenshots(&args[1..]),
         Some("tune-options") => cmd_tune_options(&args[1..]),
+        Some("system-info") => cmd_system_info(&args[1..]),
+        Some("check-java-installs") => cmd_check_java_installs(&args[1..]),
+        Some("prune-backups") => cmd_prune_backups(&args[1..]),
         _ => {
             eprintln!("Usage: obsidian-core <version|download-batch|ping-servers|scan-mods|verify-files|fetch-url|hash-file|hash-batch|scan-packs|scan-worlds|archive-dir|safe-extract-zip|extract-natives|dir-stats|analyze-crash|clean-cache|scan-screenshots|tune-options>");
             std::process::exit(1);
@@ -1939,8 +2042,8 @@ mod tests {
 
     #[test]
     fn test_is_zip_symlink_detection() {
-        assert!(is_zip_symlink(Some(0o120777 << 16)));
-        assert!(!is_zip_symlink(Some(0o100644 << 16)));
+        assert!(is_zip_symlink(Some(0o120777)));
+        assert!(!is_zip_symlink(Some(0o100644)));
         assert!(!is_zip_symlink(None));
     }
 

@@ -48,7 +48,6 @@ def ensure_dependencies(auto_install: bool = True) -> list[str]:
         ("psutil", "psutil>=5.9.0"),
         ("minecraft_launcher_lib", "minecraft-launcher-lib>=6.5"),
         ("webview", "pywebview>=5.1"),
-        ("PySide6", "PySide6>=6.6,<7"),
     ]
     missing = [pkg for mod, pkg in required if importlib.util.find_spec(mod) is None]
     if not missing or not auto_install or getattr(sys, "frozen", False):
@@ -85,6 +84,8 @@ except ImportError:  # pragma: no cover
     webview = None  # type: ignore[assignment]
 
 from launcher import __app_name__, __version__
+from launcher.discord_rpc import DiscordRPCManager
+from launcher.updater import apply_launcher_update as _apply_updater, check_for_launcher_update as _check_updater
 from launcher.apis import (
     FPS_BOOST_SUITE,
     check_api_health,
@@ -160,6 +161,12 @@ class LauncherBridge:
         self._auth_popup: Any = None
         self._log_lock = threading.Lock()
         self._log_history: list[dict[str, str]] = []
+        self._rpc = DiscordRPCManager(app_version=__version__)
+        self._rpc.configure(
+            enabled=bool(self._config.get("discord_rpc", True)),
+            show_server=bool(self._config.get("discord_rpc_show_server", True)),
+        )
+        self._rpc.update_async(phase="launcher")
         self._engine = LauncherEngine(
             self._config,
             self._auth,
@@ -307,6 +314,32 @@ class LauncherBridge:
         webbrowser.open(url)
         return {"opened": url}
 
+
+    def get_discord_rpc_status(self) -> dict[str, Any]:
+        return self._rpc.get_status()
+
+    def set_discord_rpc(self, enabled: bool = True, show_server: bool = True) -> dict[str, Any]:
+        self._config.update({
+            "discord_rpc": bool(enabled),
+            "discord_rpc_show_server": bool(show_server),
+        })
+        self._rpc.configure(enabled=bool(enabled), show_server=bool(show_server))
+        if enabled:
+            self._rpc.update_async(phase="launcher")
+        return self._rpc.get_status()
+
+    def check_launcher_updates(self) -> dict[str, Any]:
+        try:
+            return _check_updater()
+        except Exception as exc:
+            return {"ok": False, "up_to_date": True, "update_available": False, "error": str(exc)}
+
+    def apply_launcher_update(self, asset_url: str = "", asset_name: str = "") -> dict[str, Any]:
+        try:
+            return _apply_updater(asset_url=asset_url, asset_name=asset_name)
+        except Exception as exc:
+            return {"ok": False, "applied": False, "error": str(exc)}
+
     def open_youtube(self) -> dict[str, Any]:
         url = "https://www.youtube.com/channel/UCM0wzyjbR_Nl8CRGimtFFjQ"
         webbrowser.open(url)
@@ -434,7 +467,15 @@ class LauncherBridge:
 
     # --- Launch & Kill ---
     def launch_game(self, mc_version: str = "", loader: str = "vanilla", server_address: str = "") -> dict[str, Any]:
+        inst = self._engine.get_active_instance()
+        rpc_ver = mc_version or inst.get("mc_version", "")
+        rpc_loader = loader or inst.get("loader", "vanilla")
+        acc = self._auth.get_active_account() or {}
+        rpc_user = str(acc.get("username") or "")
+        self._rpc.update_async(phase="launching", mc_version=rpc_ver, loader=rpc_loader, server=server_address, username=rpc_user)
+
         def _on_start() -> None:
+            self._rpc.update_async(phase="playing", mc_version=rpc_ver, loader=rpc_loader, server=server_address, username=rpc_user, reset_timer=True)
             if self._window and self._config.get("game.close_launcher_on_start", False):
                 try:
                     self._window.hide()
@@ -442,6 +483,7 @@ class LauncherBridge:
                     pass
 
         def _on_exit(_code: int) -> None:
+            self._rpc.update_async(phase="launcher", mc_version=rpc_ver, loader=rpc_loader, reset_timer=True)
             if self._window and self._config.get("game.close_launcher_on_start", False):
                 try:
                     self._window.show()

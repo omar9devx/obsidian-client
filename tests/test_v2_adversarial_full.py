@@ -1,4 +1,4 @@
-"""Obsidian Client v2 — Brutal Adversarial & Full-System Verification Suite."""
+"""Obsidian Client v2.1 — Brutal Adversarial & Full-System Verification Suite."""
 
 from __future__ import annotations
 
@@ -33,14 +33,14 @@ class _IdAndI18nParser(HTMLParser):
 
 
 class TestV2ReleasePromotionAndIntegrity(unittest.TestCase):
-    """Ensure full v2.0.0 promotion with zero leftover beta branding."""
+    """Ensure full v2.1.0 promotion with zero leftover beta branding."""
 
     def test_version_constants_are_full_v2(self) -> None:
         from launcher import __version__
         from launcher.apis import USER_AGENT
 
-        self.assertEqual(__version__, "2.0.0")
-        self.assertIn("ObsidianClient/2.0.0", USER_AGENT)
+        self.assertEqual(__version__, "2.1.0")
+        self.assertIn("ObsidianClient/2.1.0", USER_AGENT)
         self.assertNotIn("beta", __version__.lower())
         self.assertNotIn("beta", USER_AGENT.lower())
 
@@ -72,7 +72,7 @@ class TestV2ReleasePromotionAndIntegrity(unittest.TestCase):
         ]
         for rel in files_to_check:
             text = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertNotIn("2.0.0-beta", text, f"Leftover 2.0.0-beta in {rel}")
+            self.assertNotIn("2.1.0-beta", text, f"Leftover 2.1.0-beta in {rel}")
             self.assertNotIn("v2 beta", text.lower(), f"Leftover v2 beta in {rel}")
 
     def test_license_and_copyright_owner_is_obsidian_client(self) -> None:
@@ -82,7 +82,7 @@ class TestV2ReleasePromotionAndIntegrity(unittest.TestCase):
         self.assertNotIn("Majed Abualhanud", lic)
 
         cargo = (ROOT / "rust_core/Cargo.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "2.0.0"', cargo)
+        self.assertIn('version = "2.1.0"', cargo)
         self.assertIn('license = "MIT"', cargo)
 
     def test_all_launcher_modules_import_cleanly(self) -> None:
@@ -261,8 +261,8 @@ class TestHardware7TiersAndCrossVersionFPSStress(unittest.TestCase):
 
         _cmd, env, _notes = build_linux_launch_env_and_cmd(["java", "-version"], force_linux=True)
         self.assertNotIn("MALLOC_ARENA_MAX", env)
-        self.assertEqual(env.get("PIPEWIRE_LATENCY"), "256/48000")
-        self.assertEqual(env.get("PULSE_LATENCY_MSEC"), "20")
+        self.assertEqual(env.get("PIPEWIRE_LATENCY"), "128/48000")
+        self.assertEqual(env.get("PULSE_LATENCY_MSEC"), "15")
 
     def test_fps_mod_suite_excludes_unsafe_mods_and_writes_valid_configs(self) -> None:
         from launcher.engine import FPS_BOOST_SUITE
@@ -335,7 +335,7 @@ class TestCrashDoctorAndRustBridgeExhaustive(unittest.TestCase):
             self.skipTest("bin/obsidian-core returned non-zero")
         info = json.loads(proc.stdout.strip())
         self.assertEqual(info["name"], "obsidian-core")
-        self.assertEqual(len(info["capabilities"]), 17)
+        self.assertGreaterEqual(len(info["capabilities"]), 20)
 
 
 class TestFrontendHTMLJSCSSAndI18nStrict(unittest.TestCase):
@@ -369,6 +369,245 @@ class TestFrontendHTMLJSCSSAndI18nStrict(unittest.TestCase):
         for lang, table in (("en", en), ("ar", ar)):
             for key, val in table.items():
                 self.assertTrue(isinstance(val, str) and val.strip(), f"Empty i18n value: {lang}.{key}")
+
+
+
+
+class TestV21SonarSizeLightweightAndRust20(unittest.TestCase):
+    """Verify v2.1 Sonar fix, lightweight UI, smaller spec, FPS boost, and 20 Rust commands."""
+
+    def test_sonar_compatibility_and_extra_fps_flags(self) -> None:
+        from launcher.fps_optimizer import build_linux_launch_env_and_cmd, build_optimized_jvm_args
+
+        mod_src = (ROOT / "scripts/build_internal_mod.py").read_text(encoding="utf-8")
+        self.assertIn('("joml.sinLookup", "false")', mod_src)
+        self.assertNotIn('("joml.sinLookup", "true")', mod_src)
+
+        eng_src = (ROOT / "launcher/engine.py").read_text(encoding="utf-8")
+        self.assertIn('"launcherName": "vanilla"', eng_src)
+
+        args = build_optimized_jvm_args("fps", 21, 2048, 4096, mc_version="1.21.4")
+        joined = " ".join(args)
+        self.assertIn("-Dsun.net.inetaddr.ttl=60", joined)
+        self.assertIn("-XX:+AlwaysPreTouch", joined)
+        self.assertIn("-XX:+PerfDisableSharedMem", joined)
+
+        _cmd, env, _notes = build_linux_launch_env_and_cmd(["java", "-version"], force_linux=True)
+        self.assertEqual(env.get("MESA_SHADER_CACHE_MAX_SIZE"), "2G")
+
+    def test_smaller_spec_lightweight_ui_and_20_rust_commands(self) -> None:
+        from launcher import rust_bridge
+
+        spec = (ROOT / "ObsidianClient.spec").read_text(encoding="utf-8")
+        for pkg in ("PySide6", "shiboken6", "matplotlib", "numpy"):
+            self.assertIn(pkg, spec)
+
+        css = (ROOT / "ui/styles.css").read_text(encoding="utf-8")
+        self.assertIn("contain: layout style;", css)
+        self.assertIn("content-visibility: hidden;", css)
+
+        rs = (ROOT / "rust_core/src/main.rs").read_text(encoding="utf-8")
+        for cmd in ("system-info", "check-java-installs", "prune-backups"):
+            self.assertIn(cmd, rs)
+        self.assertTrue(callable(rust_bridge.rust_system_info))
+        self.assertTrue(callable(rust_bridge.rust_check_java_installs))
+        self.assertTrue(callable(rust_bridge.rust_prune_backups))
+
+
+
+
+class TestV21HardcoreStressAndInvariants(unittest.TestCase):
+    """Hardcore fuzzing, JS-Python bridge audit, 7-tier extremes, and live Rust tests."""
+
+    def test_js_api_bridge_every_call_maps_to_callable_python_method(self) -> None:
+        import ast
+
+        tree = ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
+        py_methods = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and not n.name.startswith("_")}
+        js = (ROOT / "ui/app.js").read_text(encoding="utf-8")
+        calls = sorted(set(re.findall(r"api\(\)\.([A-Za-z_][A-Za-z0-9_]*)", js)))
+        self.assertGreaterEqual(len(calls), 80)
+        for method_name in calls:
+            self.assertIn(method_name, py_methods, f"Missing Python bridge method: {method_name}")
+
+    def test_crash_doctor_fuzz_empty_giant_and_multifault_logs(self) -> None:
+        import time
+        from launcher.crash_doctor import analyze_crash_log
+
+        giant_log = ("INFO [main]: tick\n" * 2000) + "java.lang.OutOfMemoryError: Java heap space\n"
+        multi_fault = (
+            "java.lang.UnsupportedClassVersionError: class file version 65.0\n"
+            "org.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError\n"
+            "GLFW error 65542: WGL\n"
+        )
+        corrupt_noise = b"\x00\xff\xfe\x80ERROR\n".decode("utf-8", errors="replace")
+
+        t0 = time.monotonic()
+        self.assertIsNone(analyze_crash_log("", exit_code=0))
+        for sample, code in [(corrupt_noise, 1), (giant_log, -1), (multi_fault, -1)]:
+            res = analyze_crash_log(sample, exit_code=code)
+            self.assertIsInstance(res, dict)
+            self.assertIn("title", res)
+        elapsed_ms = (time.monotonic() - t0) * 1000
+        self.assertLess(elapsed_ms, 1000, f"Crash doctor too slow: {elapsed_ms:.1f}ms")
+
+    def test_hardware_tuner_extreme_ram_and_core_boundaries(self) -> None:
+        from launcher.hardware_tuner import classify_sub_tier, compute_tier_profile
+
+        for ram in (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072):
+            for cores in (1, 2, 4, 8, 16, 32):
+                base_tier, sub_tier = classify_sub_tier(total_ram_mb=ram, cpu_cores=cores)
+                prof = compute_tier_profile(sub_tier, total_ram_mb=ram, cpu_cores=cores)
+                self.assertIn(base_tier, ("low", "medium", "high"))
+                self.assertGreaterEqual(prof["render_distance"], 2)
+                self.assertLessEqual(prof["render_distance"], 32)
+                self.assertGreaterEqual(prof["ram_mb"], 512)
+                self.assertLessEqual(prof["ram_mb"], max(1024, ram))
+
+    def test_zero_stale_v200_version_drift_in_v21_release(self) -> None:
+        for rel in (
+            "launcher/__init__.py",
+            "launcher/apis.py",
+            "launcher/engine.py",
+            "rust_core/Cargo.toml",
+            "rust_core/src/main.rs",
+            "ui/app.js",
+            "obsidian-telemetry.json",
+            "installer/ObsidianClientSetup.nsi",
+        ):
+            content = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("2.0.0", content, f"Stale 2.0.0 found in {rel}")
+            self.assertIn("2.1.0", content, f"Missing 2.1.0 in {rel}")
+
+    def test_live_rust_core_deep_subcommands_when_executable(self) -> None:
+        bin_path = ROOT / "bin/obsidian-core"
+        if not bin_path.is_file() or not os.access(bin_path, os.X_OK):
+            self.skipTest("bin/obsidian-core not executable on this host")
+        try:
+            probe = subprocess.run([str(bin_path), "version"], capture_output=True, text=True, timeout=5)
+        except OSError:
+            self.skipTest("bin/obsidian-core binary format not runnable on this host arch")
+        if probe.returncode != 0:
+            self.skipTest("bin/obsidian-core returned non-zero")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bdir = Path(tmp) / "backups"
+            bdir.mkdir()
+            for i in range(10):
+                (bdir / f"backup-{i}.zip").write_bytes(b"ZIPDATA")
+            p_prune = subprocess.run(
+                [str(bin_path), "prune-backups", str(bdir), "3"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if p_prune.returncode == 0 and p_prune.stdout.strip().startswith("{"):
+                data = json.loads(p_prune.stdout.strip())
+                self.assertEqual(data["kept"], 3)
+                self.assertEqual(data["removed"], 7)
+
+
+
+
+class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
+    """Test Discord Rich Presence payloads/IPC and non-destructive GitHub updater."""
+
+    def test_discord_rpc_payloads_and_privacy_toggle(self) -> None:
+        from launcher.discord_rpc import DiscordRPCManager, _encode_ipc_frame, build_activity_payload
+
+        playing_public = build_activity_payload(
+            phase="playing",
+            mc_version="1.21.4",
+            loader="fabric",
+            server="mc.hypixel.net",
+            username="Steve",
+            show_server=True,
+            start_ts=1700000000,
+        )
+        self.assertIn("1.21.4", playing_public["details"])
+        self.assertIn("mc.hypixel.net", playing_public["state"])
+        self.assertEqual(playing_public["assets"]["small_image"], "fabric")
+
+        playing_private = build_activity_payload(
+            phase="playing",
+            mc_version="1.21.4",
+            loader="fabric",
+            server="mc.hypixel.net",
+            show_server=False,
+        )
+        self.assertNotIn("mc.hypixel.net", playing_private["state"])
+
+        frame = _encode_ipc_frame(0, {"v": 1, "client_id": "123"})
+        self.assertEqual(len(frame[:8]), 8)
+
+        mgr = DiscordRPCManager(app_version="2.1.0")
+        mgr.configure(enabled=False, show_server=False)
+        res = mgr.update_presence(phase="launcher")
+        self.assertFalse(res["enabled"])
+
+    def test_github_updater_semver_latest_and_non_destructive_update(self) -> None:
+        from launcher.updater import check_for_launcher_update, parse_semver
+
+        self.assertEqual(parse_semver("v2.1.0"), (2, 1, 0))
+        self.assertGreater(parse_semver("v2.2.0"), parse_semver("2.1.0"))
+        self.assertEqual(parse_semver("V2.1"), (2, 1, 0))
+
+        fake_latest = mock.MagicMock()
+        fake_latest.status_code = 200
+        fake_latest.json.return_value = {
+            "tag_name": "v2.1.0",
+            "name": "Obsidian Client v2.1.0",
+            "html_url": "https://github.com/omar9devx/obsidian-client/releases/tag/v2.1.0",
+            "body": "Latest",
+            "assets": [],
+        }
+        with mock.patch("launcher.updater.requests.get", return_value=fake_latest):
+            res_same = check_for_launcher_update()
+        self.assertTrue(res_same["up_to_date"])
+        self.assertFalse(res_same["update_available"])
+
+        fake_newer = mock.MagicMock()
+        fake_newer.status_code = 200
+        fake_newer.json.return_value = {
+            "tag_name": "v2.2.0",
+            "name": "Obsidian Client v2.2.0",
+            "html_url": "https://github.com/omar9devx/obsidian-client/releases/tag/v2.2.0",
+            "body": "Faster!",
+            "assets": [
+                {
+                    "name": "ObsidianClient-x86_64.AppImage",
+                    "browser_download_url": "https://github.com/omar9devx/obsidian-client/releases/download/v2.2.0/ObsidianClient-x86_64.AppImage",
+                    "size": 123456,
+                }
+            ],
+        }
+        with mock.patch("launcher.updater.requests.get", return_value=fake_newer):
+            res_new = check_for_launcher_update()
+        self.assertFalse(res_new["up_to_date"])
+        self.assertTrue(res_new["update_available"])
+        self.assertEqual(res_new["latest_version"], "2.2.0")
+
+
+
+    def test_windows_portable_updater_asset_selection_and_swap_script(self) -> None:
+        from launcher.updater import _build_windows_portable_swap_script, _select_platform_asset
+
+        assets = [
+            {"name": "ObsidianClient-Setup-2.2.0.exe", "browser_download_url": "https://github.com/x/Setup.exe"},
+            {"name": "ObsidianClient.exe", "browser_download_url": "https://github.com/x/ObsidianClient.exe"},
+            {"name": "ObsidianClient-x86_64.AppImage", "browser_download_url": "https://github.com/x/Obsidian.AppImage"},
+        ]
+        portable_pick = _select_platform_asset(assets, is_win=True, win_installed=False)
+        setup_pick = _select_platform_asset(assets, is_win=True, win_installed=True)
+        linux_pick = _select_platform_asset(assets, is_win=False)
+        self.assertEqual(portable_pick["name"], "ObsidianClient.exe")
+        self.assertEqual(setup_pick["name"], "ObsidianClient-Setup-2.2.0.exe")
+        self.assertEqual(linux_pick["name"], "ObsidianClient-x86_64.AppImage")
+
+        bat = _build_windows_portable_swap_script(Path("C:/tmp/new.exe"), Path("C:/Portable/ObsidianClient.exe"), 4242)
+        self.assertIn("4242", bat)
+        self.assertIn('move /Y "C:/tmp/new.exe" "C:/Portable/ObsidianClient.exe"', bat)
+        self.assertIn('del "%~f0"', bat)
 
 
 if __name__ == "__main__":

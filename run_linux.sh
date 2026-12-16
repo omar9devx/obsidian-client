@@ -38,7 +38,7 @@ if [ ! -x ".venv/bin/python" ]; then
   exit 1
 fi
 # A previous installation may have been interrupted: check on every startup.
-if ! .venv/bin/python -c 'import importlib.util,sys; sys.exit(any(importlib.util.find_spec(x) is None for x in ("requests","PIL","psutil","minecraft_launcher_lib","webview","PySide6")))'; then
+if ! .venv/bin/python -c 'import importlib.util,sys; sys.exit(any(importlib.util.find_spec(x) is None for x in ("requests","PIL","psutil","minecraft_launcher_lib","webview")))'; then
   echo "[Obsidian] Installing missing Python dependencies..."
   if ! .venv/bin/python -m pip install -r requirements.txt; then
     echo "[Obsidian] Dependency installation failed. Check the error above and retry this command." >&2

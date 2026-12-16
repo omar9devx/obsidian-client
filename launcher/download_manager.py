@@ -248,7 +248,7 @@ def _curl_fetch_bytes(
         "--max-time",
         str(max(12, timeout_sec)),
         "-A",
-        "ObsidianClient/2.0.0 (Turbo-Downloader)",
+        "ObsidianClient/2.1.0 (Turbo-Downloader)",
     ]
     if force_ipv4:
         cmd.append("-4")
@@ -294,7 +294,7 @@ def _curl_download_file(
         "--max-time",
         str(max(20, timeout_sec)),
         "-A",
-        "ObsidianClient/2.0.0 (Turbo-Downloader)",
+        "ObsidianClient/2.1.0 (Turbo-Downloader)",
         "-o",
         str(dest),
     ]
@@ -447,7 +447,7 @@ class DownloadCancelledError(Exception):
 
 def _make_turbo_session(pool_size: int = 32) -> requests.Session:
     session = requests.Session()
-    session.headers.update({"User-Agent": "ObsidianClient/2.0.0 (Turbo-12x-Downloader)"})
+    session.headers.update({"User-Agent": "ObsidianClient/2.1.0 (Turbo-12x-Downloader)"})
     adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size, max_retries=0)
     session.mount("https://", adapter)
     session.mount("http://", adapter)

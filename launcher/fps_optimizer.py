@@ -25,6 +25,7 @@ from launcher.config import (
 
 AIKAR_FLAGS = [
     "-XX:+UseG1GC",
+            "-XX:+UseStringDeduplication",
     "-XX:+ParallelRefProcEnabled",
     "-XX:MaxGCPauseMillis=200",
     "-XX:+UnlockExperimentalVMOptions",
@@ -46,6 +47,7 @@ AIKAR_FLAGS = [
 
 FPS_FLAGS = [
     "-XX:+UseG1GC",
+            "-XX:+UseStringDeduplication",
     "-XX:+ParallelRefProcEnabled",
     "-XX:+AlwaysPreTouch",
     "-XX:+DisableExplicitGC",
@@ -122,6 +124,8 @@ def build_optimized_jvm_args(
         f"-Xms{safe_min}M",
         f"-Xmx{safe_max}M",
         "-Djava.net.preferIPv4Stack=true",
+        "-Dsun.net.inetaddr.ttl=60",
+        "-Dnetworkaddress.cache.ttl=60",
         "-Dfml.readTimeout=120",
         "-Dlog4j2.formatMsgNoLookups=true",
         "-Dfml.earlyprogresswindow=false",
@@ -150,6 +154,8 @@ def build_optimized_jvm_args(
         base.append("-XX:+UseCompactObjectHeaders")
     if safe_max <= 30720:
         base.append("-XX:+UseCompressedOops")
+    if (preset or "").lower() != "low_end" and 3072 <= safe_max <= 12288:
+        base.append("-XX:+AlwaysPreTouch")
     if java_major <= 8 or _is_classic_mc(mc_version):
         base.extend([
             "-Dfml.ignoreInvalidMinecraftCertificates=true",
@@ -171,6 +177,7 @@ def build_optimized_jvm_args(
         g1_flags = [
             *base,
             "-XX:+UseG1GC",
+            "-XX:+UseStringDeduplication",
             f"-XX:ParallelGCThreads={_pgc}",
             f"-XX:ConcGCThreads={_cgc}",
             "-XX:+ParallelRefProcEnabled",
@@ -203,6 +210,7 @@ def build_optimized_jvm_args(
         return _dedupe_flags([
             *base,
             "-XX:+UseG1GC",
+            "-XX:+UseStringDeduplication",
             "-XX:MaxGCPauseMillis=20",
             *(["-XX:CICompilerCount=2"] if (os.cpu_count() or 4) <= 2 else []),
             "-XX:+ParallelRefProcEnabled",
@@ -456,8 +464,11 @@ def build_linux_launch_env_and_cmd(
     env.setdefault("MESA_LOG_LEVEL", "error")
     env.setdefault("VK_LOADER_DEBUG", "none")
     env.setdefault("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
-    env.setdefault("PIPEWIRE_LATENCY", "256/48000")
-    env.setdefault("PULSE_LATENCY_MSEC", "20")
+    env.setdefault("PIPEWIRE_LATENCY", "128/48000")
+    env.setdefault("MESA_SHADER_CACHE_MAX_SIZE", "2G")
+    env.setdefault("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0")
+    env.setdefault("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
+    env.setdefault("PULSE_LATENCY_MSEC", "15")
     env.setdefault("ANV_QUEUE_THREAD_DISABLE", "0")
     env.setdefault("SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "0")
     active_boosts.extend(["MesaGLThread", "ShaderCache"])

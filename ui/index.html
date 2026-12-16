@@ -16,7 +16,7 @@
         <img src="icons/obsidian-logo.png" alt="Obsidian Client" />
       </div>
       <div class="splash-title">OBSIDIAN CLIENT</div>
-      <div class="splash-sub">OBSIDIAN CLIENT • v2</div>
+      <div class="splash-sub">OBSIDIAN CLIENT • v2.1</div>
       <div class="splash-bar"><div class="splash-bar-fill"></div></div>
     </div>
   </div>
@@ -31,16 +31,16 @@
     <!-- SLEEK FLOATING ICON-FIRST DOCK (Lunar / Silent Gaming Client Style) -->
     <aside class="obsidian-rail collapsed" id="obsidian-rail">
       <div class="rail-header">
-        <button class="rail-brand" onclick="switchTab('play')" title="Obsidian Client v2">
+        <button class="rail-brand" onclick="switchTab('play')" title="Obsidian Client v2.1">
           <div class="brand-emblem">
             <img src="icons/obsidian.svg" alt="Obsidian Client" />
           </div>
           <div class="brand-copy">
             <div class="brand-title-row">
               <span class="brand-title" data-i18n="app_name">Obsidian Client</span>
-              <span class="version-chip">v2</span>
+              <span class="version-chip">v2.1</span>
             </div>
-            <div class="brand-sub">v2</div>
+            <div class="brand-sub">v2.1</div>
           </div>
         </button>
       </div>
@@ -98,6 +98,10 @@
         <button class="rail-btn" data-tab="settings" data-tooltip="Settings" title="Settings">
           <img src="icons/settings.svg" alt="" />
           <span class="rail-label" data-i18n="nav_settings">Settings</span>
+        </button>
+        <button class="rail-btn" data-tab="update" data-tooltip="Update" title="Update">
+          <img src="icons/downloads.svg" alt="" />
+          <span class="rail-label" data-i18n="nav_update">Update</span>
         </button>
         <button class="rail-btn" data-tab="console" data-tooltip="Console" title="Console">
           <img src="icons/logs.svg" alt="" />
@@ -1403,6 +1407,14 @@
                   <input type="checkbox" id="cfg-hide-on-start" />
                   <span data-i18n="hide_on_start">Hide Obsidian Client while Minecraft is running</span>
                 </label>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="cfg-discord-rpc" checked />
+                  <span data-i18n="discord_rpc_enable">Enable Discord Rich Presence (Show playing status)</span>
+                </label>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="cfg-discord-rpc-server" checked />
+                  <span data-i18n="discord_rpc_show_server">Show server address in Discord RPC</span>
+                </label>
                 <div class="field compact-top">
                   <label data-i18n="data_path">Client Data Directory</label>
                   <input type="text" id="cfg-app-dir" class="input mono" readonly />
@@ -1460,6 +1472,27 @@
           </div>
                     <div class="muted" style="text-align:center;font-size:11px;opacity:0.72;padding:12px 0 4px;">Copyright &copy; 2026 Obsidian Client &bull; Open Source (MIT License)</div>
           </section>
+
+        <!-- UPDATE TAB -->
+        <section class="tab-panel" id="tab-update">
+          <div class="panel-header">
+            <div>
+              <h2 data-i18n="update_title">Client Updates</h2>
+              <p class="muted" data-i18n="update_subtitle">Check GitHub Releases and update safely without losing worlds, mods, or settings</p>
+            </div>
+            <button class="btn-primary" id="btn-check-launcher-update" data-i18n="update_check_btn">Check for Updates</button>
+          </div>
+          <div class="card">
+            <div class="panel-header compact">
+              <div>
+                <h3>Obsidian Client <span class="version-chip">v2.1.0</span></h3>
+                <p class="muted" id="update-status-text">Ready to check https://github.com/omar9devx/obsidian-client/releases</p>
+              </div>
+              <button class="btn-primary hidden" id="btn-apply-launcher-update" data-i18n="update_apply_btn">Update Now (Keep All Data)</button>
+            </div>
+            <pre id="update-release-notes" class="console-box hidden" style="margin-top:12px;max-height:260px;overflow:auto;"></pre>
+          </div>
+        </section>
 
         <!-- CONSOLE TAB -->
         <section class="tab-panel" id="tab-console">

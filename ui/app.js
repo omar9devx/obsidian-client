@@ -1,10 +1,10 @@
 /* ==========================================================================
-   Obsidian Client v2 — Frontend Controller
+   Obsidian Client v2.1 — Frontend Controller
    ========================================================================== */
 
 const state = {
   appName: "Obsidian Client",
-  appVersion: "2.0.0",
+  appVersion: "2.1.0",
   instancesMeta: [],
   consoleAutoScroll: true,
   pwStep: 1,
@@ -3504,7 +3504,7 @@ async function reloadBootstrapConfig() {
   if (!api()) return;
   const boot = await api().get_bootstrap_state();
   state.appName = boot.app_name || "Obsidian Client";
-  state.appVersion = boot.app_version || "2.0.0";
+  state.appVersion = boot.app_version || "2.1.0";
   state.config = boot.config;
   state.translations = boot.translations || state.translations;
   state.accentColors = boot.accent_colors || {};
@@ -4159,3 +4159,76 @@ function wireShiftGuiEvents() {
     saveShiftGuiDebounced();
   });
 }
+
+
+// --- v2.1 Discord RPC & GitHub Self-Updater ---
+let __pendingUpdateAsset = null;
+
+async function syncDiscordRpcSettings() {
+  const elEnable = $("cfg-discord-rpc");
+  const elServer = $("cfg-discord-rpc-server");
+  if (!elEnable || !elServer || !api()?.set_discord_rpc) return;
+  await api().set_discord_rpc(Boolean(elEnable.checked), Boolean(elServer.checked));
+}
+
+async function initDiscordRpcAndUpdaterUI() {
+  try {
+    const rpcStatus = await api()?.get_discord_rpc_status?.();
+    if (rpcStatus) {
+      if ($("cfg-discord-rpc")) $("cfg-discord-rpc").checked = rpcStatus.enabled !== false;
+      if ($("cfg-discord-rpc-server")) $("cfg-discord-rpc-server").checked = rpcStatus.show_server !== false;
+    }
+  } catch (_) {}
+
+  $("cfg-discord-rpc")?.addEventListener("change", syncDiscordRpcSettings);
+  $("cfg-discord-rpc-server")?.addEventListener("change", syncDiscordRpcSettings);
+
+  $("btn-check-launcher-update")?.addEventListener("click", async () => {
+    const statusEl = $("update-status-text");
+    const notesEl = $("update-release-notes");
+    const applyBtn = $("btn-apply-launcher-update");
+    if (statusEl) statusEl.textContent = "Checking GitHub Releases...";
+    if (applyBtn) applyBtn.classList.add("hidden");
+    if (notesEl) notesEl.classList.add("hidden");
+    try {
+      const res = await api().check_launcher_updates();
+      if (res && res.update_available) {
+        __pendingUpdateAsset = { url: res.asset_url || "", name: res.asset_name || "" };
+        if (statusEl) statusEl.textContent = `New version v${res.latest_version} available! (Current: v${res.current_version})`;
+        if (notesEl && res.release_notes) {
+          notesEl.textContent = res.release_notes;
+          notesEl.classList.remove("hidden");
+        }
+        if (applyBtn && res.asset_url) applyBtn.classList.remove("hidden");
+      } else if (res && res.ok) {
+        if (statusEl) statusEl.textContent = `You are on the latest version (v${res.current_version}).`;
+      } else {
+        if (statusEl) statusEl.textContent = res?.error ? `Update check failed: ${res.error}` : "You are on the latest version.";
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Update check error: ${err}`;
+    }
+  });
+
+  $("btn-apply-launcher-update")?.addEventListener("click", async () => {
+    const statusEl = $("update-status-text");
+    const applyBtn = $("btn-apply-launcher-update");
+    if (!__pendingUpdateAsset?.url) return;
+    if (applyBtn) applyBtn.disabled = true;
+    if (statusEl) statusEl.textContent = "Backing up config & downloading update (all worlds/mods preserved)...";
+    try {
+      const res = await api().apply_launcher_update(__pendingUpdateAsset.url, __pendingUpdateAsset.name);
+      if (res?.ok) {
+        if (statusEl) statusEl.textContent = res.message || "Update downloaded safely! Restart Obsidian Client to finish.";
+      } else {
+        if (statusEl) statusEl.textContent = `Update failed: ${res?.error || "Unknown error"}`;
+      }
+    } finally {
+      if (applyBtn) applyBtn.disabled = false;
+    }
+  });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  setTimeout(initDiscordRpcAndUpdaterUI, 250);
+});
