@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Obsidian Client v2 — System Installer Builder (Linux AppImage + Windows Setup EXE)
+# Uses the same setup/compile/test pipeline as build.sh, then packages:
+#   - dist/ObsidianClient-Installer-<arch>.AppImage (installs Obsidian Client to system)
+#   - dist/ObsidianClient-Setup-2.0.0.exe      (NSIS Windows Setup Installer)
+# ==============================================================================
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
+
+SKIP_SYSDEPS=0
+SKIP_TESTS=0
+BUILD_APPIMAGE=1
+BUILD_EXE=1
+
+for arg in "$@"; do
+  case "$arg" in
+    --skip-sysdeps)  SKIP_SYSDEPS=1 ;;
+    --skip-tests)    SKIP_TESTS=1 ;;
+    --appimage-only) BUILD_EXE=0 ;;
+    --exe-only)      BUILD_APPIMAGE=0 ;;
+    -h|--help)
+      echo "Usage: bash build_setup.sh [--skip-sysdeps] [--skip-tests] [--appimage-only] [--exe-only]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg"
+      exit 1
+      ;;
+  esac
+done
+
+log()  { echo -e "\n\033[1;35m[Obsidian Setup Build]\033[0m $*"; }
+warn() { echo -e "\033[1;33m[Obsidian Warn]\033[0m $*"; }
+ok()   { echo -e "\033[1;32m[Obsidian OK]\033[0m $*"; }
+
+# Ensure NSIS (makensis + Windows stubs) is available when building Windows Setup EXE
+NEED_NSIS=0
+if [ "$BUILD_EXE" -eq 1 ]; then
+  if ! command -v makensis >/dev/null 2>&1; then
+    NEED_NSIS=1
+  elif [ -d /usr/share/nsis ] && [ ! -f /usr/share/nsis/Stubs/zlib-x86-unicode ] && [ ! -f /usr/share/nsis/Stubs/lzma-x86-unicode ]; then
+    NEED_NSIS=1
+  fi
+fi
+
+if [ "$SKIP_SYSDEPS" -eq 0 ] && [ "$NEED_NSIS" -eq 1 ]; then
+  SUDO=""
+  if [ "${EUID:-$(id -u)}" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+    SUDO="sudo"
+  fi
+  if command -v dnf >/dev/null 2>&1; then
+    $SUDO dnf install -y mingw32-nsis || $SUDO dnf install -y nsis || true
+  elif command -v apt-get >/dev/null 2>&1; then
+    $SUDO apt-get update -y && $SUDO apt-get install -y nsis || true
+  elif command -v pacman >/dev/null 2>&1; then
+    $SUDO pacman -Sy --noconfirm --needed nsis || true
+  elif command -v zypper >/dev/null 2>&1; then
+    $SUDO zypper --non-interactive install nsis || true
+  fi
+fi
+
+# 1. Run base setup, Rust/Cargo compile, tests, and core AppImage/EXE build via build.sh
+BASE_FLAGS=()
+[ "$SKIP_SYSDEPS" -eq 1 ] && BASE_FLAGS+=("--skip-sysdeps")
+[ "$SKIP_TESTS" -eq 1 ] && BASE_FLAGS+=("--skip-tests")
+[ "$BUILD_APPIMAGE" -eq 0 ] && BASE_FLAGS+=("--exe-only")
+[ "$BUILD_EXE" -eq 0 ] && BASE_FLAGS+=("--appimage-only")
+
+log "Running core build pipeline (build.sh ${BASE_FLAGS[*]:-})..."
+bash "$ROOT_DIR/build.sh" "${BASE_FLAGS[@]}"
+
+# ------------------------------------------------------------------------------
+# 2. Build Portable Linux Installer AppImage
+# ------------------------------------------------------------------------------
+if [ "$BUILD_APPIMAGE" -eq 1 ]; then
+  ARCH="$(uname -m)"
+  if [ "$ARCH" = "x86_64" ]; then
+    APPIMAGETOOL_ARCH="x86_64"
+  elif [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+    APPIMAGETOOL_ARCH="aarch64"
+  else
+    APPIMAGETOOL_ARCH="$ARCH"
+  fi
+
+  CORE_APPIMAGE="dist/ObsidianClient-${APPIMAGETOOL_ARCH}.AppImage"
+  if [ ! -f "$CORE_APPIMAGE" ]; then
+    echo "Error: Core AppImage not found at $CORE_APPIMAGE"
+    exit 1
+  fi
+
+  log "Assembling Linux Installer AppImage..."
+  INST_DIR="build/ObsidianClientInstaller.AppDir"
+  rm -rf "$INST_DIR"
+  mkdir -p "$INST_DIR/usr/share/obsidian-client" \
+           "$INST_DIR/usr/share/icons/hicolor/256x256/apps" \
+           "$INST_DIR/usr/share/applications"
+
+  cp -f "$CORE_APPIMAGE" "$INST_DIR/usr/share/obsidian-client/ObsidianClient.AppImage"
+  chmod +x "$INST_DIR/usr/share/obsidian-client/ObsidianClient.AppImage"
+  cp -f ui/icons/obsidian-256.png "$INST_DIR/obsidian-client.png"
+  cp -f ui/icons/obsidian-256.png "$INST_DIR/usr/share/icons/hicolor/256x256/apps/obsidian-client.png"
+
+  cat > "$INST_DIR/obsidian-client-installer.desktop" << 'DESKTOP_EOF'
+[Desktop Entry]
+Name=Install Obsidian Client
+Comment=Install Obsidian Client v2 onto your Linux desktop
+Exec=obsidian-client-installer
+Icon=obsidian-client
+Type=Application
+Categories=Utility;Game;
+Terminal=true
+DESKTOP_EOF
+  cp -f "$INST_DIR/obsidian-client-installer.desktop" "$INST_DIR/usr/share/applications/obsidian-client-installer.desktop"
+
+  cat > "$INST_DIR/AppRun" << 'APPRUN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "${0}")")"
+PAYLOAD="$HERE/usr/share/obsidian-client/ObsidianClient.AppImage"
+ICON_SRC="$HERE/obsidian-client.png"
+
+INSTALL_BASE="${XDG_DATA_HOME:-$HOME/.local/share}/ObsidianClient"
+INSTALLED_APP="$INSTALL_BASE/ObsidianClient.AppImage"
+BIN_LINK="$HOME/.local/bin/obsidian-client"
+ICON_DST="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps/obsidian-client.png"
+DESKTOP_DST="${XDG_DATA_HOME:-$HOME/.local/share}/applications/obsidian-client.desktop"
+
+if [ "${1:-}" = "--uninstall" ]; then
+  rm -f "$INSTALLED_APP" "$BIN_LINK" "$ICON_DST" "$DESKTOP_DST"
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$DESKTOP_DST")" >/dev/null 2>&1 || true
+  echo "Obsidian Client uninstalled from user system."
+  exit 0
+fi
+
+mkdir -p "$INSTALL_BASE" "$HOME/.local/bin" "$(dirname "$ICON_DST")" "$(dirname "$DESKTOP_DST")"
+cp -f "$PAYLOAD" "$INSTALLED_APP"
+chmod +x "$INSTALLED_APP"
+ln -sf "$INSTALLED_APP" "$BIN_LINK"
+cp -f "$ICON_SRC" "$ICON_DST"
+
+cat > "$DESKTOP_DST" << DESKTOP
+[Desktop Entry]
+Name=Obsidian Client
+Comment=Obsidian Client v2 Minecraft Launcher
+Exec="$INSTALLED_APP" %U
+Icon=obsidian-client
+Terminal=false
+Type=Application
+Categories=Game;
+StartupWMClass=ObsidianClient
+DESKTOP
+
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$DESKTOP_DST")" >/dev/null 2>&1 || true
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" >/dev/null 2>&1 || true
+
+MSG="Obsidian Client v2 has been installed to:\n$INSTALLED_APP\n\nAdded to your Application Menu and $BIN_LINK"
+if command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  if zenity --question --title="Obsidian Client Installer" --text="$MSG\n\nLaunch Obsidian Client now?" --width=420 2>/dev/null; then
+    nohup "$INSTALLED_APP" >/dev/null 2>&1 &
+  fi
+elif command -v kdialog >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  if kdialog --yesno "$MSG\n\nLaunch Obsidian Client now?" --title "Obsidian Client Installer" 2>/dev/null; then
+    nohup "$INSTALLED_APP" >/dev/null 2>&1 &
+  fi
+else
+  echo -e "$MSG"
+fi
+APPRUN_EOF
+  chmod +x "$INST_DIR/AppRun"
+
+  APPIMAGETOOL_BIN="$(command -v appimagetool || true)"
+  if [ -z "$APPIMAGETOOL_BIN" ]; then
+    APPIMAGETOOL_BIN="build/appimagetool-${APPIMAGETOOL_ARCH}.AppImage"
+  fi
+
+  OUT_INSTALLER_APPIMAGE="dist/ObsidianClient-Installer-${APPIMAGETOOL_ARCH}.AppImage"
+  ARCH="${APPIMAGETOOL_ARCH}" APPIMAGE_EXTRACT_AND_RUN=1 \
+    "$APPIMAGETOOL_BIN" "$INST_DIR" "$OUT_INSTALLER_APPIMAGE"
+  chmod +x "$OUT_INSTALLER_APPIMAGE"
+  ok "Built Linux System Installer AppImage: $OUT_INSTALLER_APPIMAGE"
+fi
+
+# ------------------------------------------------------------------------------
+# 3. Build Windows Setup EXE Installer (NSIS)
+# ------------------------------------------------------------------------------
+if [ "$BUILD_EXE" -eq 1 ]; then
+  if [ -f "dist/ObsidianClient.exe" ] && command -v makensis >/dev/null 2>&1; then
+    if [ -d /usr/share/nsis ] && [ ! -f /usr/share/nsis/Stubs/zlib-x86-unicode ] && [ ! -f /usr/share/nsis/Stubs/lzma-x86-unicode ]; then
+      warn "NSIS stubs missing in /usr/share/nsis/Stubs (install 'mingw32-nsis' on Fedora, not just mingw-nsis-base)."
+    else
+      log "Compiling Windows Setup EXE via NSIS (makensis)..."
+      makensis -V2 "installer/ObsidianClientSetup.nsi"
+      ok "Built Windows Setup EXE: dist/ObsidianClient-Setup-2.0.0.exe"
+    fi
+  elif [ ! -f "dist/ObsidianClient.exe" ]; then
+    warn "dist/ObsidianClient.exe not present yet (requires Wine + Windows Python or Windows)."
+    warn "Once dist/ObsidianClient.exe is built, run: makensis installer/ObsidianClientSetup.nsi"
+  else
+    warn "makensis (NSIS) not installed; cannot compile dist/ObsidianClient-Setup-2.0.0.exe on this host."
+  fi
+fi
+
+log "Setup installer build complete! Artifacts in: $ROOT_DIR/dist/"
+ls -lh "$ROOT_DIR/dist" 2>/dev/null || true

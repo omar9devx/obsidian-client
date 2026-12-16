@@ -1,0 +1,1 @@
+package org.lwjgl.opengl; import java.nio.FloatBuffer; public class GL15C { public static int glGenBuffers(){return 2;} public static void glBindBuffer(int a,int b){} public static void glBufferData(int a,FloatBuffer b,int c){} }

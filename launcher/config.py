@@ -1,0 +1,501 @@
+"""Persistent configuration management for Obsidian Client with XDG Linux support, atomic saves, and legacy migration."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import shutil
+import threading
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from .platform_utils import get_app_data_root
+
+try:
+    import psutil
+except ImportError:  # pragma: no cover - graceful fallback when psutil is absent
+    psutil = None  # type: ignore[assignment]
+
+_DATA_ROOT = get_app_data_root()
+_LEGACY_APP_DIRS = (
+    _DATA_ROOT / "ObsidianLauncher",
+    _DATA_ROOT / "VixelLauncher",
+    Path.home() / "ObsidianClient",
+    Path.home() / "ObsidianLauncher",
+)
+APP_DIR = _DATA_ROOT / "ObsidianClient"
+
+CONFIG_PATH = APP_DIR / "config.json"
+MINECRAFT_DIR = APP_DIR / "minecraft"
+INSTANCES_DIR = APP_DIR / "instances"
+JAVA_DIR = APP_DIR / "java"
+SKINS_DIR = APP_DIR / "skins"
+CACHE_DIR = APP_DIR / "cache"
+
+
+def _detect_system_ram_mb() -> int:
+    if psutil is not None:
+        try:
+            return max(2048, int(psutil.virtual_memory().total // (1024 * 1024)))
+        except Exception:
+            pass
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_size > 0:
+            return max(2048, int((pages * page_size) // (1024 * 1024)))
+    except Exception:
+        pass
+    return 8192
+
+
+DEFAULT_SYSTEM_RAM_MB = _detect_system_ram_mb()
+DEFAULT_ALLOCATED_RAM_MB = min(6144, max(2048, (DEFAULT_SYSTEM_RAM_MB // 2 // 512) * 512))
+
+ACCENT_COLORS = {
+    "purple": {"name_en": "Black Diamond", "name_ar": "الماس الأسود البنفسجي", "hex": "#9161FF", "hover": "#7045DB"},
+    "cyan": {"name_en": "Arctic Cyan", "name_ar": "سماوي قطبي", "hex": "#06b6d4", "hover": "#0891b2"},
+    "emerald": {"name_en": "Emerald", "name_ar": "زمردي", "hex": "#10b981", "hover": "#059669"},
+    "blue": {"name_en": "Electric Blue", "name_ar": "أزرق كهربائي", "hex": "#3b82f6", "hover": "#2563eb"},
+    "crimson": {"name_en": "Crimson", "name_ar": "قرمزي", "hex": "#ef4444", "hover": "#dc2626"},
+    "amber": {"name_en": "Amber Gold", "name_ar": "ذهبي عنبري", "hex": "#f59e0b", "hover": "#d97706"},
+    "lime": {"name_en": "Neon Lime", "name_ar": "أخضر نيون", "hex": "#84cc16", "hover": "#65a30d"},
+}
+
+DEFAULT_SERVERS: list[dict[str, str]] = [
+    {"id": "srv-blocksmc", "name": "BlocksMC", "address": "blocksmc.com", "tag": "Cracked · BedWars / PvP"},
+    {"id": "srv-pika", "name": "PikaNetwork", "address": "topy.pika.host", "tag": "Cracked · BedWars / Lifesteal"},
+    {"id": "srv-jartex", "name": "JartexNetwork", "address": "topt.jartex.fun", "tag": "Cracked · SkyWars / Factions"},
+    {"id": "srv-zetrex", "name": "ZetrexMC", "address": "top.zetrex.net", "tag": "Cracked · Arabic SMP"},
+]
+
+PARTNER_SERVERS: list[dict[str, Any]] = [
+    {
+        "id": "partner-bananasmp",
+        "name": "BananaSMP",
+        "address": "play.bananasmp.net",
+        "versions": "1.20 – 26.x",
+        "modes": ["Survival SMP", "Community", "Events", "Economy"],
+        "accent": "#FACC15",
+        "icon": "🍌",
+        "badge_en": "Official Obsidian Partner",
+        "badge_ar": "شريك رسمي لـ Obsidian Client",
+        "desc_en": "Official Obsidian Client Partner Server — enjoy a vibrant Survival SMP community, seasonal events, and smooth performance.",
+        "desc_ar": "سيرفر شريك رسمي مع Obsidian Client — استمتع بتجربة Survival SMP ممتعة ومجتمع نشيط وفعاليات مستمرة وأداء سلس.",
+    },
+]
+
+FEATURED_CRACKED_SERVERS: list[dict[str, Any]] = [
+    {
+        "id": "feat-blocksmc",
+        "name": "BlocksMC",
+        "address": "blocksmc.com",
+        "versions": "1.8 – 26.x",
+        "categories": ["arabic", "minigames", "pvp"],
+        "modes": ["BedWars", "SkyPvP", "Practice", "TheBridge", "SMP", "RedstonePvP"],
+        "arabic": True,
+        "accent": "#9161FF",
+        "badge_en": "Top Arabic & Global",
+        "badge_ar": "الأشهر عربياً وعالمياً",
+        "desc_en": "Massive cracked network with BedWars, SkyPvP, RedstonePvP, Practice, and full Arabic & English SMP seasons.",
+        "desc_ar": "أشهر سيرفر مكرك عربي وعالمي يضم BedWars و SkyPvP و RedstonePvP و Practice ومواسم SMP بدعم كامل للعربية.",
+    },
+    {
+        "id": "feat-pikanetwork",
+        "name": "PikaNetwork",
+        "address": "topy.pika.host",
+        "versions": "1.8 – 1.21+",
+        "categories": ["minigames", "pvp", "skyblock"],
+        "modes": ["BedWars", "SkyWars", "Lifesteal", "KitPvP", "Prison", "SkyBlock"],
+        "arabic": False,
+        "accent": "#F59E0B",
+        "badge_en": "Mega Network",
+        "badge_ar": "شبكة ضخمة",
+        "desc_en": "One of the largest cracked Minecraft networks with thousands of daily players across BedWars, Lifesteal, Prison, and SkyBlock.",
+        "desc_ar": "من أضخم الشبكات المكركة بآلاف اللاعبين يومياً في BedWars و Lifesteal و Prison و SkyBlock وألعاب مصغرة سريعة.",
+    },
+    {
+        "id": "feat-jartexnetwork",
+        "name": "JartexNetwork",
+        "address": "topt.jartex.fun",
+        "versions": "1.8 – 1.21+",
+        "categories": ["minigames", "pvp", "survival"],
+        "modes": ["BedWars", "SkyWars", "Factions", "Lifesteal", "OP Prison", "Survival"],
+        "arabic": False,
+        "accent": "#EF4444",
+        "badge_en": "Cross-Play Giant",
+        "badge_ar": "لعب مشترك ضخم",
+        "desc_en": "Smooth, lag-free cracked server famous for competitive BedWars, Factions, Lifesteal SMP, and classic OP Prison.",
+        "desc_ar": "سيرفر مكرك مشهور جداً بدون لاق يتميز بأطوار BedWars التنافسية و Factions و Lifesteal و OP Prison.",
+    },
+    {
+        "id": "feat-zetrexmc",
+        "name": "ZetrexMC",
+        "address": "top.zetrex.net",
+        "versions": "1.21 – 26.x",
+        "categories": ["arabic", "survival", "pvp"],
+        "modes": ["Earth SMP", "Lifesteal", "Factions", "KitPvP", "Survival"],
+        "arabic": True,
+        "accent": "#10B981",
+        "badge_en": "Arabic Community",
+        "badge_ar": "سيرفر عربي",
+        "desc_en": "Active Arabic cracked Minecraft community featuring Earth SMP, intense Lifesteal seasons, Factions, and KitPvP.",
+        "desc_ar": "سيرفر ماينكرافت عربي مكرك نشيط يضم Earth SMP و Lifesteal و Factions و KitPvP بأحدث الإصدارات.",
+    },
+    {
+        "id": "feat-mineland",
+        "name": "Mineland Network",
+        "address": "msl.mineland.net",
+        "versions": "1.8 – 26.x",
+        "categories": ["minigames", "skyblock", "survival"],
+        "modes": ["BedWars", "Fireball Fight", "Creative+", "SkyBlock", "Survival SMP"],
+        "arabic": False,
+        "accent": "#06B6D4",
+        "badge_en": "Creative+ & Minigames",
+        "badge_ar": "إبداعي وألعاب مصغرة",
+        "desc_en": "Famous for Creative+ player-built worlds alongside fast BedWars, Fireball Fight, SkyBlock, and Survival SMP.",
+        "desc_ar": "مشهور بطور Creative+ لبناء ألعابك الخاصة مع BedWars و Fireball Fight و SkyBlock و Survival SMP.",
+    },
+    {
+        "id": "feat-hylexmc",
+        "name": "HylexMC",
+        "address": "top.hylexmc.net",
+        "versions": "1.8 – 1.21+",
+        "categories": ["minigames", "pvp", "skyblock"],
+        "modes": ["BedWars", "SkyWars", "OneBlock", "Lifesteal", "Parkour", "KitPvP"],
+        "arabic": False,
+        "accent": "#3B82F6",
+        "badge_en": "No Pay-to-Win",
+        "badge_ar": "متوازن ومجاني",
+        "desc_en": "Fair, low-latency offline-mode network offering BedWars, OneBlock, Lifesteal, Parkour, and competitive KitPvP.",
+        "desc_ar": "شبكة مكركة سريعة وعادلة بدون Pay-to-Win تضم BedWars و OneBlock و Lifesteal و Parkour و KitPvP.",
+    },
+    {
+        "id": "feat-fakepixel",
+        "name": "Fakepixel",
+        "address": "mc.fakepixel.fun",
+        "versions": "1.8 – 1.21+",
+        "categories": ["skyblock", "minigames"],
+        "modes": ["Custom SkyBlock", "BedWars", "SkyWars", "Minigames"],
+        "arabic": False,
+        "accent": "#A855F7",
+        "badge_en": "Hypixel-Style SkyBlock",
+        "badge_ar": "سكاي بلوك احترافي",
+        "desc_en": "Best cracked alternative for Hypixel-style SkyBlock with custom dungeons, items, bosses, plus BedWars and SkyWars.",
+        "desc_ar": "أفضل بديل مكرك لطور Hypixel SkyBlock بدنجنز وأسلحة وزعماء مخصصين مع BedWars و SkyWars.",
+    },
+    {
+        "id": "feat-twerion",
+        "name": "Twerion.net",
+        "address": "hey.twerion.net",
+        "versions": "1.8 – 26.x",
+        "categories": ["minigames", "survival", "pvp"],
+        "modes": ["BedWars", "CityBuild", "SkyBlock", "KitPvP", "Lifesteal", "Prison"],
+        "arabic": False,
+        "accent": "#EC4899",
+        "badge_en": "EU / Global Ping",
+        "badge_ar": "بنق أوروبي ممتاز",
+        "desc_en": "Popular European cracked network with super-low ping for MENA players, featuring BedWars, CityBuild, and KitPvP.",
+        "desc_ar": "شبكة أوروبية مشهورة ببنق ممتاز للاعبين العرب، تضم BedWars و CityBuild و SkyBlock و KitPvP.",
+    },
+    {
+        "id": "feat-applemc",
+        "name": "AppleMC",
+        "address": "play.applemc.fun",
+        "versions": "1.8 – 1.21+",
+        "categories": ["pvp", "survival"],
+        "modes": ["Lifesteal", "Practice PvP", "Survival", "KitPvP"],
+        "arabic": False,
+        "accent": "#F43F5E",
+        "badge_en": "PvP & Lifesteal",
+        "badge_ar": "PvP ولايف ستيل",
+        "desc_en": "Action-packed cracked server built for smooth PvP practice, intense Lifesteal SMP, and competitive survival arenas.",
+        "desc_ar": "سيرفر مكرك ممتع لعشاق القتال وتدريب الـ PvP مع طور Lifesteal SMP وسرفايفل تنافسي سلس.",
+    },
+    {
+        "id": "feat-extremecraft",
+        "name": "ExtremeCraft",
+        "address": "sl.extremecraft.net",
+        "versions": "1.8 – 1.21+",
+        "categories": ["skyblock", "survival", "minigames"],
+        "modes": ["SkyBlock", "SkyGrid", "BedWars", "Prison", "Towny", "Anarchy"],
+        "arabic": False,
+        "accent": "#14B8A6",
+        "badge_en": "Classic Network",
+        "badge_ar": "شبكة كلاسيكية",
+        "desc_en": "Long-running cracked network featuring classic SkyBlock, SkyGrid, Towny, Prison, BedWars, and Anarchy realms.",
+        "desc_ar": "شبكة مكركة عريقة تضم SkyBlock و SkyGrid و Towny و Prison و BedWars وأطوار سرفايفل متنوعة.",
+    },
+    {
+        "id": "feat-twenture",
+        "name": "Twenture",
+        "address": "sl.twenture.net",
+        "versions": "1.20 – 26.x",
+        "categories": ["survival", "skyblock", "pvp"],
+        "modes": ["Survival", "Towny", "SkyBlock", "Jobs", "Lifesteal"],
+        "arabic": False,
+        "accent": "#84CC16",
+        "badge_en": "RPG Survival",
+        "badge_ar": "سرفايفل ووظائف",
+        "desc_en": "Top-ranked modern cracked Survival & Towny server with player economy, Jobs, SkyBlock, and custom progression.",
+        "desc_ar": "سيرفر سرفايفل مكرك حديث ومتصدر يضم Towny ونظام وظائف واقتصاد لاعبين و SkyBlock.",
+    },
+    {
+        "id": "feat-6b6t",
+        "name": "6b6t Anarchy",
+        "address": "server.6b6t.org",
+        "versions": "1.12 – 26.x",
+        "categories": ["survival", "pvp"],
+        "modes": ["Anarchy", "No Rules", "Cross-Play", "Survival"],
+        "arabic": False,
+        "accent": "#F97316",
+        "badge_en": "Cracked Anarchy",
+        "badge_ar": "فوضى بدون قوانين",
+        "desc_en": "The famous cracked 2b2t-style anarchy server with no rules, massive world history, and cross-play support.",
+        "desc_ar": "أشهر سيرفر Anarchy مكرك بأسلوب 2b2t بدون قوانين وبعالم ضخم وتاريخ طويل مع دعم اللعب المشترك.",
+    },
+]
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "first_run_completed": False,
+    "language": "en",  # Primary: English ('en'), Secondary: Arabic ('ar')
+    "theme": "dark",   # Primary: Obsidian OLED Dark ('dark'), Secondary: Pearl Light ('light')
+    "accent": "purple",
+    "account_mode": "cracked",  # 'official' or 'cracked'
+    "accounts": [],
+    "active_account_id": None,
+    "selected_instance_id": "vanilla-latest",
+    "last_version": "",
+    "last_loader": "vanilla",
+    "quick_join_server": "",
+    "network": {"parallel_connections": 8},  # Optional host[:port] for instant server join on launch
+    "servers": copy.deepcopy(DEFAULT_SERVERS),
+    "skins": {
+        "items": [],
+        "selected_skin_id": None,
+        "apply_offline_pack": True,
+    },
+    "java": {
+        "ram_mb": DEFAULT_ALLOCATED_RAM_MB,
+        "min_ram_mb": min(1024, DEFAULT_ALLOCATED_RAM_MB),
+        "mode": "auto",  # 'auto' (smart match) or 'manual' (explicit path/version)
+        "manual_path": "",
+        "preferred_version": "auto",
+        "jvm_args": "-XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=35 -XX:G1HeapRegionSize=16M",
+    },
+    "optimization": {
+        "jvm_preset": "obsidian_ultra",  # 'obsidian_ultra', 'aikar', 'zgc', 'fps', 'extreme_fps', 'custom'
+        "process_priority": "high",      # 'normal', 'high'
+        "parallel_downloads": 12,        # 2..16 concurrent workers
+        "auto_tune_options": True,       # Apply safe FPS-oriented game defaults on launch.
+        "native_gui": False,            # Reserved; release builds force Shift GUI off.
+        "linux_gamemode": True,          # Auto-use Feral GameMode (gamemoderun) on Linux when installed
+        "linux_mangohud": False,         # Optional MangoHud FPS overlay on Linux
+        "linux_discrete_gpu": True,      # DRI_PRIME=1 & NVIDIA Prime Render Offload on Linux laptops
+        "linux_display_backend": "auto",  # "auto" (auto-fix NVIDIA legacy on Wayland), "x11", "wayland"
+        "hardware_tier": "auto",         # 'auto', 'low', 'medium', 'high'
+        "lite_ui": False,                # Disable heavy blur/aurora FX for old/low-end GPUs
+    },
+    "game": {
+        "width": 1280,
+        "height": 720,
+        "fullscreen": False,
+        "borderless_fullscreen": True,
+        "close_launcher_on_start": False,
+    },
+    "api_keys": {
+        "curseforge_api_key": "",
+        "modrinth_api_key": "",
+        "microsoft_client_id": "",
+        "microsoft_redirect_uri": "http://127.0.0.1:28465/callback",
+    },
+    "instances": [],
+}
+
+
+def ensure_directories() -> None:
+    """Create all required Obsidian Client directories, migrating legacy configs if present."""
+    if not CONFIG_PATH.exists():
+        for legacy in _LEGACY_APP_DIRS:
+            if legacy != APP_DIR and (legacy / "config.json").exists():
+                try:
+                    shutil.copytree(legacy, APP_DIR, dirs_exist_ok=True)
+                    break
+                except OSError:
+                    pass
+    for folder in (APP_DIR, MINECRAFT_DIR, INSTANCES_DIR, JAVA_DIR, SKINS_DIR, CACHE_DIR):
+        folder.mkdir(parents=True, exist_ok=True)
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    result = copy.deepcopy(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = copy.deepcopy(value)
+    return result
+
+
+def _normalize_config(data: dict[str, Any]) -> dict[str, Any]:
+    """Enforce internal invariants so settings never contradict each other."""
+    def as_int(value: Any, fallback: int) -> int:
+        try:
+            return int(value)
+        except (ValueError, TypeError, OverflowError):
+            return fallback
+
+    java = data.get("java")
+    if not isinstance(java, dict):
+        java = data["java"] = copy.deepcopy(DEFAULT_CONFIG["java"])
+    ram = max(512, as_int(java.get("ram_mb"), DEFAULT_ALLOCATED_RAM_MB))
+    min_ram = max(256, min(ram, as_int(java.get("min_ram_mb"), 1024)))
+    java["ram_mb"] = ram
+    java["min_ram_mb"] = min_ram
+
+    if java.get("mode") not in ("auto", "manual"):
+        java["mode"] = "auto"
+
+    opt = data.get("optimization")
+    if not isinstance(opt, dict):
+        opt = data["optimization"] = copy.deepcopy(DEFAULT_CONFIG["optimization"])
+    valid_presets = ("hyperdrive", "obsidian_ultra", "aikar", "zgc", "fps", "extreme_fps", "custom")
+    if opt.get("jvm_preset") not in valid_presets:
+        opt["jvm_preset"] = "obsidian_ultra"
+    opt["parallel_downloads"] = max(2, min(16, as_int(opt.get("parallel_downloads"), 12)))
+    if opt.get("process_priority") not in ("normal", "high"):
+        opt["process_priority"] = "high"
+    if opt.get("linux_display_backend") not in ("auto", "x11", "wayland"):
+        opt["linux_display_backend"] = "auto"
+
+    if data.get("accent") not in ACCENT_COLORS:
+        data["accent"] = "purple"
+    if data.get("theme") not in ("dark", "light"):
+        data["theme"] = "dark"
+    if data.get("language") not in ("en", "ar"):
+        data["language"] = "en"
+    net = data.get("network")
+    if not isinstance(net, dict):
+        net = data["network"] = copy.deepcopy(DEFAULT_CONFIG["network"])
+    try:
+        net["parallel_connections"] = max(2, min(16, int(net.get("parallel_connections", 8))))
+    except (TypeError, ValueError):
+        net["parallel_connections"] = 8
+    return data
+
+
+class ConfigStore:
+    """Thread-safe configuration manager that persists every update atomically."""
+
+    def __init__(self, path: Path = CONFIG_PATH) -> None:
+        self._path = path
+        self._lock = threading.RLock()
+        ensure_directories()
+        self._data = self._load()
+
+    def _load(self) -> dict[str, Any]:
+        if not self._path.exists():
+            data = _normalize_config(copy.deepcopy(DEFAULT_CONFIG))
+            self._apply_env_keys(data)
+            self._write_atomic(data)
+            return data
+        # I/O failures (e.g. permissions) must not be treated as corruption.
+        text = self._path.read_text(encoding="utf-8")
+        try:
+            raw = json.loads(text)
+            if not isinstance(raw, dict):
+                raise ValueError("Invalid config format")
+        except (json.JSONDecodeError, ValueError):
+            backup = self._path.with_suffix(".json.bak")
+            if backup.exists():
+                import uuid
+                backup = self._path.with_name(self._path.name + "." + uuid.uuid4().hex + ".bak")
+            self._path.replace(backup)
+            data = _normalize_config(copy.deepcopy(DEFAULT_CONFIG))
+            self._apply_env_keys(data)
+            self._write_atomic(data)
+            return data
+        merged = _normalize_config(_deep_merge(DEFAULT_CONFIG, raw))
+        self._apply_env_keys(merged)
+        return merged
+
+    def _apply_env_keys(self, data: dict[str, Any]) -> None:
+        """Populate empty API keys from environment variables or optional .env file."""
+        env_map = {
+            "OBSIDIAN_CLIENT_MS_ID": ("api_keys", "microsoft_client_id"),
+            "OBSIDIAN_MS_CLIENT_ID": ("api_keys", "microsoft_client_id"),
+            "CURSEFORGE_API_KEY": ("api_keys", "curseforge_api_key"),
+            "MODRINTH_API_KEY": ("api_keys", "modrinth_api_key"),
+        }
+        dotenv_vals: dict[str, str] = {}
+        for env_file in (APP_DIR / ".env", Path.cwd() / ".env"):
+            if env_file.exists():
+                for line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    s = line.strip()
+                    if s and not s.startswith("#") and "=" in s:
+                        k, v = s.split("=", 1)
+                        dotenv_vals[k.strip()] = v.strip().strip('"').strip("'")
+        for env_key, (section, field) in env_map.items():
+            val = os.environ.get(env_key) or dotenv_vals.get(env_key, "")
+            if val and not data.get(section, {}).get(field):
+                data.setdefault(section, {})[field] = val
+
+    def _write_atomic(self, data: dict[str, Any]) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self._path.parent, delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+                json.dump(data, tmp, indent=2, ensure_ascii=False)
+                tmp.flush()
+                try:
+                    os.fsync(tmp.fileno())
+                except OSError:
+                    pass
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp_path, 0o600)
+                except OSError:
+                    pass
+            os.replace(tmp_path, self._path)
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+
+    def get_all(self) -> dict[str, Any]:
+        with self._lock:
+            return copy.deepcopy(self._data)
+
+    def get(self, key_path: str, default: Any = None) -> Any:
+        with self._lock:
+            cur: Any = self._data
+            for part in key_path.split("."):
+                if isinstance(cur, dict) and part in cur:
+                    cur = cur[part]
+                else:
+                    return default
+            return copy.deepcopy(cur)
+
+    def set(self, key_path: str, value: Any) -> dict[str, Any]:
+        with self._lock:
+            data = copy.deepcopy(self._data)
+            parts = key_path.split(".")
+            cur: dict[str, Any] = data
+            for part in parts[:-1]:
+                if part not in cur or not isinstance(cur[part], dict):
+                    cur[part] = {}
+                cur = cur[part]
+            cur[parts[-1]] = copy.deepcopy(value)
+            data = _normalize_config(data)
+            self._write_atomic(data)
+            self._data = data
+            return copy.deepcopy(self._data)
+
+    def update(self, patch: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            data = _normalize_config(_deep_merge(self._data, patch))
+            self._write_atomic(data)
+            self._data = data
+            return copy.deepcopy(self._data)

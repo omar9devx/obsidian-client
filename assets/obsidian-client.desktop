@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Obsidian Client
+GenericName=Minecraft Java Client
+Comment=High-Performance Minecraft Java Client with Adaptive PC Boost Engine
+Exec=ObsidianClient
+Icon=obsidian-client
+Categories=Game;ActionGame;
+Terminal=false
+StartupWMClass=Obsidian Client
+Keywords=Minecraft;Java;Launcher;Obsidian;Modrinth;CurseForge;FPS;

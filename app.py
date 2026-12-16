@@ -1,0 +1,1212 @@
+"""Obsidian Client — Single-Application Desktop Entry Point."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+def _configure_linux_graphics_env() -> None:
+    """Silence Intel Haswell Vulkan / libva iHD & hybrid_drv_video errors and stabilize WebKitGTK on Linux."""
+    if not sys.platform.startswith("linux"):
+        return
+    # Silence noisy libva iHD / hybrid_drv_video probe errors
+    os.environ.setdefault("LIBVA_MESSAGING_LEVEL", "0")
+    os.environ.setdefault("MESA_LOG_LEVEL", "error")
+    # Prevent WebKitGTK DMABUF / Haswell Vulkan glitches & stderr spam
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+    os.environ.setdefault("ANV_ENABLE_PIPELINE_CACHE", "1")
+    # Disable QtWebEngine VA-API probe that logs hybrid_drv_video.so errors on Optimus/Fedora
+    os.environ.setdefault(
+        "QTWEBENGINE_CHROMIUM_FLAGS",
+        "--disable-features=VaapiVideoDecoder,VaapiVideoEncoder --ignore-gpu-blocklist",
+    )
+    # Prefer legacy i965 driver on Intel Haswell when available and not overridden
+    if not os.environ.get("LIBVA_DRIVER_NAME"):
+        for drv in ("/usr/lib64/dri/i965_drv_video.so", "/usr/lib/x86_64-linux-gnu/dri/i965_drv_video.so", "/usr/lib/dri/i965_drv_video.so"):
+            if Path(drv).exists():
+                os.environ["LIBVA_DRIVER_NAME"] = "i965"
+                break
+
+
+def ensure_dependencies(auto_install: bool = True) -> list[str]:
+    """Verify required Python packages and auto-install any missing libraries on first run."""
+    import importlib
+    import importlib.util
+
+    required = [
+        ("requests", "requests>=2.31.0"),
+        ("PIL", "Pillow>=10.0.0"),
+        ("psutil", "psutil>=5.9.0"),
+        ("minecraft_launcher_lib", "minecraft-launcher-lib>=6.5"),
+        ("webview", "pywebview>=5.1"),
+        ("PySide6", "PySide6>=6.6,<7"),
+    ]
+    missing = [pkg for mod, pkg in required if importlib.util.find_spec(mod) is None]
+    if not missing or not auto_install or getattr(sys, "frozen", False):
+        return missing
+
+    print(f"[Obsidian Client] Installing missing libraries automatically: {', '.join(missing)} ...", flush=True)
+    base_cmd = [sys.executable, "-m", "pip", "install", "--quiet", *missing]
+    try:
+        res = subprocess.run(base_cmd, capture_output=True, text=True, timeout=300)
+        if res.returncode != 0:
+            # PEP 668 fallback (Debian/Ubuntu/Arch/Fedora system Python)
+            subprocess.run(
+                [sys.executable, "-m", "pip", "install", "--user", "--break-system-packages", "--quiet", *missing],
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+    except Exception as exc:
+        print(f"[Obsidian Client] Auto-install warning: {exc}", flush=True)
+    importlib.invalidate_caches()
+    return [pkg for mod, pkg in required if importlib.util.find_spec(mod) is None]
+
+
+_configure_linux_graphics_env()
+
+try:
+    import psutil
+except ImportError:  # pragma: no cover
+    psutil = None  # type: ignore[assignment]
+
+try:
+    import webview
+except ImportError:  # pragma: no cover
+    webview = None  # type: ignore[assignment]
+
+from launcher import __app_name__, __version__
+from launcher.apis import (
+    FPS_BOOST_SUITE,
+    check_api_health,
+    get_curseforge_modpack_files,
+    get_modrinth_versions,
+    search_curseforge_modpacks,
+    search_modrinth_modpacks,
+)
+from launcher.auth import AuthManager
+from launcher.config import ACCENT_COLORS, APP_DIR, DEFAULT_SYSTEM_RAM_MB, MINECRAFT_DIR, SKINS_DIR, ConfigStore
+from launcher.download_manager import DownloadCancelledError
+from launcher.engine import LauncherEngine
+from launcher.rust_bridge import ensure_rust_core_ready, get_rust_core_status
+from launcher.i18n import get_translations
+from launcher.java_manager import JavaManager
+from launcher.hardware_tuner import compute_tier_profile, detect_hardware_profile
+from launcher.platform_utils import detect_platform_info, is_linux, is_windows
+from launcher.skins import SkinManager
+
+
+def _resource_path(rel_path: str) -> Path:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / rel_path
+
+
+def _open_path_native(path: Path) -> None:
+    if hasattr(os, "startfile"):
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
+def _public_account(account: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in account.items() if k not in ("access_token", "refresh_token")}
+
+
+def _public_config(config: dict[str, Any]) -> dict[str, Any]:
+    config = dict(config)
+    if isinstance(config.get("accounts"), list):
+        config["accounts"] = [_public_account(a) if isinstance(a, dict) else a for a in config["accounts"]]
+    return config
+
+
+class LauncherBridge:
+    """JavaScript-to-Python API exposed directly inside the single pywebview window.
+
+    All internal objects use a leading underscore so pywebview does not inspect or
+    serialize native WinForms/WebView2 COM properties during JS bridge binding.
+    """
+
+    def __init__(self) -> None:
+        self._config = ConfigStore()
+        # Automatically protect weak/old PCs on first boot (prevents lag & OOM crashes)
+        if not self._config.get("first_run_completed", False):
+            hw = detect_hardware_profile(total_ram_mb=DEFAULT_SYSTEM_RAM_MB)
+            if hw.get("detected_tier") == "low":
+                self._config.update({
+                    "java": {"ram_mb": hw["ram_mb"], "min_ram_mb": hw["min_ram_mb"]},
+                    "optimization": {
+                        "hardware_tier": "low",
+                        "jvm_preset": "extreme_fps",
+                        "parallel_downloads": hw["parallel_downloads"],
+                        "lite_ui": True,
+                        "auto_tune_options": False,
+                    },
+                })
+        self._auth = AuthManager(self._config)
+        self._java = JavaManager(self._config)
+        self._skins = SkinManager(self._config, self._auth)
+        self._window: Any = None
+        self._auth_popup: Any = None
+        self._log_lock = threading.Lock()
+        self._log_history: list[dict[str, str]] = []
+        self._engine = LauncherEngine(
+            self._config,
+            self._auth,
+            self._java,
+            skins=self._skins,
+            emit=self._emit_event,
+        )
+        self._emit_event(
+            "log",
+            {
+                "message": f"Obsidian Client {__version__} initialized — Multi-Mirror Parallel Installer ready.",
+                "level": "info",
+            },
+        )
+
+    def attach_window(self, window: Any) -> None:
+        self._window = window
+
+    def get_console_logs(self) -> list[dict[str, str]]:
+        with self._log_lock:
+            return list(self._log_history)
+
+    def export_diagnostics(self) -> dict[str, Any]:
+        from launcher.diagnostics import create_diagnostics
+        instance = self._engine.get_active_instance()
+        game_dir = Path(instance.get("game_dir") or MINECRAFT_DIR)
+        path = create_diagnostics(APP_DIR, game_dir, self._config.get_all(), self.get_console_logs(), __version__,
+                                  str(instance.get("mc_version") or ""), str(instance.get("loader") or ""))
+        return {"path": str(path), "filename": path.name}
+
+    def copy_to_clipboard(self, text: str) -> dict[str, Any]:
+        """Copy text reliably to the OS clipboard on Linux (Wayland/X11/Qt) and Windows."""
+        val = str(text or "")
+        # 1) Try active Qt clipboard if running under PySide6/PyQt6
+        try:
+            from PySide6.QtWidgets import QApplication
+            qapp = QApplication.instance()
+            if qapp is not None and qapp.clipboard() is not None:
+                qapp.clipboard().setText(val)
+                return {"ok": True, "method": "qt"}
+        except Exception:
+            pass
+        # 2) Try native CLI clipboard tools
+        if os.name == "nt":
+            try:
+                subprocess.run(["clip"], input=val.encode("utf-16le"), check=True, timeout=3)
+                return {"ok": True, "method": "clip"}
+            except Exception:
+                pass
+        else:
+            for cmd in (
+                ["wl-copy"],
+                ["xclip", "-selection", "clipboard"],
+                ["xsel", "--clipboard", "--input"],
+            ):
+                if shutil.which(cmd[0]):
+                    try:
+                        subprocess.run(cmd, input=val.encode("utf-8"), check=True, timeout=3)
+                        return {"ok": True, "method": cmd[0]}
+                    except Exception:
+                        continue
+        # 3) Fallback to tkinter clipboard
+        try:
+            import tkinter as tk
+            root = tk.Tk()
+            root.withdraw()
+            root.clipboard_clear()
+            root.clipboard_append(val)
+            root.update()
+            root.destroy()
+            return {"ok": True, "method": "tk"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def _emit_event(self, event_name: str, payload: dict[str, Any]) -> None:
+        if event_name == "log":
+            ts = time.strftime("%H:%M:%S")
+            entry = {
+                "timestamp": ts,
+                "message": str(payload.get("message") or ""),
+                "level": str(payload.get("level") or "info"),
+            }
+            with self._log_lock:
+                self._log_history.append(entry)
+                if len(self._log_history) > 500:
+                    self._log_history = self._log_history[-500:]
+        if not self._window:
+            return
+        try:
+            js_payload = json.dumps(payload, ensure_ascii=True)
+            self._window.evaluate_js(
+                f"window.__onBackendEvent && window.__onBackendEvent({json.dumps(event_name)}, {js_payload})"
+            )
+        except Exception:
+            pass
+
+    # --- Bootstrap & Config Persistence ---
+    def get_bootstrap_state(self) -> dict[str, Any]:
+        return {
+            "app_name": __app_name__,
+            "app_version": __version__,
+            "config": _public_config(self._config.get_all()),
+            "translations": get_translations(),
+            "accent_colors": ACCENT_COLORS,
+            "fps_boost_suite": FPS_BOOST_SUITE,
+            "partner_servers": self._engine.get_partner_servers(),
+            "featured_servers": self._engine.get_featured_servers(),
+            "downloads": self._engine.downloads.get_state(),
+            "rust_core": get_rust_core_status(),
+            "system_ram_mb": DEFAULT_SYSTEM_RAM_MB,
+            "app_dir": str(APP_DIR),
+            "skins": self._skins.get_state(),
+            "platform": detect_platform_info(),
+            "hardware": detect_hardware_profile(),
+            "instances_meta": self._engine.list_instances(),
+            "game_running": bool(self._engine._active_process and self._engine._active_process.poll() is None),
+        }
+
+    def set_config_value(self, key_path: str, value: Any) -> dict[str, Any]:
+        return _public_config(self._config.set(key_path, value))
+
+    def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        return _public_config(self._config.update(patch))
+
+    def open_folder(self, target: str = "app") -> dict[str, Any]:
+        path = APP_DIR
+        if target == "skins":
+            path = SKINS_DIR
+        elif target == "minecraft":
+            path = MINECRAFT_DIR
+        elif target == "diagnostics":
+            path = APP_DIR / "diagnostics"
+        elif target == "mods":
+            inst = self._engine.get_active_instance()
+            path = Path(inst.get("game_dir") or MINECRAFT_DIR) / "mods"
+        elif target == "instance":
+            inst = self._engine.get_active_instance()
+            path = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        path.mkdir(parents=True, exist_ok=True)
+        _open_path_native(path)
+        return {"opened": str(path)}
+
+    def open_discord(self) -> dict[str, Any]:
+        url = "https://discord.gg/zFDwEK6vCb"
+        webbrowser.open(url)
+        return {"opened": url}
+
+    def open_youtube(self) -> dict[str, Any]:
+        url = "https://www.youtube.com/channel/UCM0wzyjbR_Nl8CRGimtFFjQ"
+        webbrowser.open(url)
+        return {"opened": url}
+
+    # --- Mojang Versions ---
+    def get_versions(self, force_refresh: bool = False) -> dict[str, Any]:
+        return self._engine.get_versions(force_refresh=force_refresh)
+
+    def install_version(self, mc_version: str, loader: str = "vanilla") -> dict[str, Any]:
+        def run() -> None:
+            try:
+                vid = self._engine.install_vanilla_or_loader(mc_version, loader)
+                self._emit_event(
+                    "install_complete",
+                    {"ok": True, "version_id": vid, "mc_version": mc_version, "loader": loader},
+                )
+            except DownloadCancelledError:
+                self._emit_event("install_complete", {"ok": False, "cancelled": True})
+            except Exception as exc:
+                self._emit_event("log", {"message": f"Install failed: {exc}", "level": "error"})
+                self._emit_event("install_complete", {"ok": False, "error": str(exc)})
+
+        threading.Thread(target=run, daemon=True).start()
+        return {"started": True}
+
+    # --- Instances / Profiles ---
+    def list_instances(self) -> list[dict[str, Any]]:
+        return self._engine.list_instances()
+
+    def create_instance(self, name: str, mc_version: str, loader: str = "vanilla") -> dict[str, Any]:
+        return self._engine.create_instance(name, mc_version, loader)
+
+    def select_instance(self, instance_id: str) -> dict[str, Any]:
+        return self._engine.select_instance(instance_id)
+
+    def update_instance(self, instance_id: str, mc_version: str = "", loader: str = "") -> dict[str, Any]:
+        return self._engine.update_instance(instance_id, mc_version=mc_version or None, loader=loader or None)
+
+    def copy_instance(self, instance_id: str) -> dict[str, Any]:
+        return self._engine.copy_instance(instance_id)
+
+    def delete_instance(self, instance_id: str) -> list[dict[str, Any]]:
+        return self._engine.delete_instance(instance_id)
+
+    # --- Installed Mods Manager & 1-Click FPS Boost Suite ---
+    def list_instance_mods(self) -> list[dict[str, Any]]:
+        return self._engine.list_instance_mods()
+
+    def toggle_instance_mod(self, filename: str) -> list[dict[str, Any]]:
+        return self._engine.toggle_instance_mod(filename)
+
+    def set_all_instance_mods_enabled(self, enabled: bool) -> list[dict[str, Any]]:
+        return self._engine.set_all_instance_mods_enabled(bool(enabled))
+
+    def check_mod_updates(self) -> dict[str, dict[str, Any]]:
+        return self._engine.check_instance_mod_updates()
+
+    def delete_instance_mod(self, filename: str) -> list[dict[str, Any]]:
+        return self._engine.delete_instance_mod(filename)
+
+    def install_fps_boost_suite(self, mc_version: str = "", loader: str = "") -> dict[str, Any]:
+        def run() -> None:
+            try:
+                res = self._engine.install_fps_boost_suite(mc_version=mc_version, loader=loader)
+                self._emit_event("fps_suite_installed", {"ok": True, **res})
+            except Exception as exc:
+                self._emit_event("log", {"message": f"FPS Boost Suite failed: {exc}", "level": "error"})
+                self._emit_event("fps_suite_installed", {"ok": False, "error": str(exc)})
+
+        threading.Thread(target=run, daemon=True).start()
+        return {"started": True}
+
+    def optimize_game_options_now(self, extreme: bool = False) -> dict[str, Any]:
+        return self._engine.optimize_game_options_now(extreme=bool(extreme))
+
+    # --- Quick-Join Favorite Servers ---
+    def add_server(self, name: str, address: str, tag: str = "Custom") -> list[dict[str, str]]:
+        return self._engine.add_server(name, address, tag)
+
+    def ping_servers(self) -> dict[str, dict[str, Any]]:
+        return self._engine.ping_saved_servers()
+
+    def get_partner_servers(self) -> list[dict[str, Any]]:
+        return self._engine.get_partner_servers()
+
+    def get_downloads_state(self) -> dict[str, Any]:
+        return self._engine.downloads.get_state()
+
+    def cancel_download(self, task_id: str = "") -> dict[str, Any]:
+        if task_id:
+            res = self._engine.downloads.cancel_task(task_id)
+        else:
+            res = self._engine.downloads.cancel_all()
+        self._emit_event("progress_cancelled", {"task_id": task_id})
+        return res
+
+    def cancel_all_downloads(self) -> dict[str, Any]:
+        res = self._engine.downloads.cancel_all()
+        self._emit_event("progress_cancelled", {"task_id": ""})
+        return res
+
+    def clear_finished_downloads(self) -> dict[str, Any]:
+        return self._engine.downloads.clear_finished()
+
+    def set_parallel_downloads(self, workers: int) -> dict[str, Any]:
+        clamped = self._engine.downloads.set_default_workers(int(workers))
+        self._config.set("network.parallel_connections", clamped)
+        return {"workers": clamped, "state": self._engine.downloads.get_state()}
+
+    def get_rust_core_status(self) -> dict[str, Any]:
+        return get_rust_core_status()
+
+    def get_featured_servers(self) -> list[dict[str, Any]]:
+        return self._engine.get_featured_servers()
+
+    def ping_all_servers(self) -> dict[str, dict[str, Any]]:
+        return self._engine.ping_all_servers()
+
+    def backup_instance(self) -> dict[str, Any]:
+        return self._engine.backup_active_instance()
+
+    def remove_server(self, server_id: str) -> list[dict[str, str]]:
+        return self._engine.remove_server(server_id)
+
+    # --- Launch & Kill ---
+    def launch_game(self, mc_version: str = "", loader: str = "vanilla", server_address: str = "") -> dict[str, Any]:
+        def _on_start() -> None:
+            if self._window and self._config.get("game.close_launcher_on_start", False):
+                try:
+                    self._window.hide()
+                except Exception:
+                    pass
+
+        def _on_exit(_code: int) -> None:
+            if self._window and self._config.get("game.close_launcher_on_start", False):
+                try:
+                    self._window.show()
+                except Exception:
+                    pass
+
+        def run() -> None:
+            try:
+                res = self._engine.launch_game(
+                    mc_version,
+                    loader,
+                    server_address=server_address,
+                    on_start=_on_start,
+                    on_exit=_on_exit,
+                )
+                self._emit_event("launch_result", {"ok": True, **res})
+            except DownloadCancelledError:
+                self._emit_event("launch_result", {"ok": False, "cancelled": True})
+            except Exception as exc:
+                tb = traceback.format_exc()
+                try:
+                    (APP_DIR / "last_error.log").write_text(tb, encoding="utf-8")
+                except OSError:
+                    pass
+                self._emit_event("log", {"message": f"Launch failed: {exc}", "level": "error"})
+                for tb_line in tb.strip().splitlines()[-8:]:
+                    self._emit_event("log", {"message": tb_line, "level": "error"})
+                self._emit_event("launch_result", {"ok": False, "error": str(exc)})
+
+        threading.Thread(target=run, daemon=True).start()
+        return {"started": True}
+
+    def kill_game(self) -> dict[str, Any]:
+        return self._engine.kill_game()
+
+    # --- Mods & Modpacks (Modrinth & CurseForge) ---
+    def search_modpacks(
+        self,
+        source: str = "modrinth",
+        query: str = "",
+        mc_version: str = "",
+        loader: str = "all",
+        offset: int = 0,
+        project_type: str = "all",
+        category: str = "all",
+        sort_by: str = "downloads",
+    ) -> dict[str, Any]:
+        if source == "curseforge":
+            cf_key = self._config.get("api_keys.curseforge_api_key", "")
+            return search_curseforge_modpacks(
+                cf_key,
+                query=query,
+                mc_version=mc_version,
+                offset=offset,
+                project_type=project_type,
+                loader=loader,
+            )
+        mr_key = self._config.get("api_keys.modrinth_api_key", "")
+        return search_modrinth_modpacks(
+            query=query,
+            mc_version=mc_version,
+            loader=loader,
+            offset=offset,
+            api_key=mr_key,
+            project_type=project_type,
+            category=category,
+            sort_by=sort_by,
+        )
+
+    def quick_install_modrinth_project(
+        self,
+        project_id: str,
+        title: str,
+        project_type: str = "mod",
+        mc_version: str = "",
+        loader: str = "",
+        icon_url: str = "",
+    ) -> dict[str, Any]:
+        def run() -> None:
+            try:
+                res = self._engine.quick_install_modrinth_project(
+                    project_id, title, project_type=project_type,
+                    mc_version=mc_version, loader=loader, icon_url=icon_url,
+                )
+                if res["kind"] in ("resourcepack", "shader"):
+                    self._emit_event("content_installed", {"ok": True, **res})
+                elif res["kind"] == "modpack":
+                    self._emit_event("modpack_installed", {"ok": True, "instance": res["instance"]})
+                else:
+                    self._emit_event("mod_installed", {"ok": True, "mod": res["mod"], "deps_count": len(res.get("deps_installed") or []), "deps_failed": res.get("deps_failed") or []})
+            except Exception as exc:
+                self._emit_event("modpack_installed", {"ok": False, "error": str(exc)})
+
+        threading.Thread(target=run, daemon=True).start()
+        return {"started": True}
+
+    def get_modpack_versions(self, source: str, project_id: str) -> list[dict[str, Any]]:
+        if source == "curseforge":
+            cf_key = self._config.get("api_keys.curseforge_api_key", "")
+            return get_curseforge_modpack_files(cf_key, project_id)
+        mr_key = self._config.get("api_keys.modrinth_api_key", "")
+        return get_modrinth_versions(project_id, api_key=mr_key)
+
+    def install_modpack(
+        self,
+        source: str,
+        project_id: str,
+        title: str,
+        download_url: str,
+        filename: str,
+        icon_url: str = "",
+        project_type: str = "modpack",
+        mc_version: str = "",
+        loader: str = "",
+    ) -> dict[str, Any]:
+        def run() -> None:
+            try:
+                ptype = (project_type or "").lower()
+                if ptype in ("resourcepack", "shader"):
+                    info = self._engine.install_pack_from_url(ptype, title, download_url, filename)
+                    self._emit_event("content_installed", {"ok": True, **info})
+                    return
+
+                is_jar = ptype == "mod" or (filename or "").lower().endswith(".jar")
+                if is_jar:
+                    mod_info = self._engine.install_mod_file(
+                        project_id,
+                        title,
+                        download_url,
+                        filename,
+                        mc_version=mc_version,
+                        loader=loader,
+                        icon_url=icon_url,
+                    )
+                    self._emit_event("mod_installed", {"ok": True, "mod": mod_info})
+                    return
+
+                if source == "curseforge":
+                    inst = self._engine.install_curseforge_modpack(project_id, title, download_url, filename, icon_url)
+                else:
+                    inst = self._engine.install_modrinth_modpack(project_id, title, download_url, filename, icon_url)
+                self._emit_event("modpack_installed", {"ok": True, "instance": inst})
+            except Exception as exc:
+                self._emit_event("log", {"message": f"Install failed: {exc}", "level": "error"})
+                self._emit_event("modpack_installed", {"ok": False, "error": str(exc)})
+
+        threading.Thread(target=run, daemon=True).start()
+        return {"started": True}
+
+    # --- Accounts (Official & Cracked) ---
+    def add_cracked_account(self, username: str) -> dict[str, Any]:
+        return _public_account(self._auth.add_cracked_account(username))
+
+    def set_active_account(self, account_id: str) -> dict[str, Any]:
+        return _public_account(self._auth.set_active_account(account_id))
+
+    def remove_account(self, account_id: str) -> list[dict[str, Any]]:
+        return [_public_account(a) for a in self._auth.remove_account(account_id)]
+
+    def _import_official_skin(self, account: dict[str, Any]) -> None:
+        if account.get("official_skin_url"):
+            try:
+                self._skins.import_from_url(
+                    account["official_skin_url"],
+                    name=account["username"],
+                    model=account.get("official_skin_variant", "classic"),
+                )
+            except Exception:
+                pass
+
+    def _close_auth_popup(self) -> None:
+        popup = self._auth_popup
+        self._auth_popup = None
+        if popup is not None:
+            try:
+                popup.destroy()
+            except Exception:
+                pass
+
+    def cancel_microsoft_login(self) -> dict[str, Any]:
+        self._close_auth_popup()
+        return self._auth.cancel_microsoft_login()
+
+    def start_microsoft_device_login(self, client_id_override: str = "") -> dict[str, Any]:
+        def on_ok(account: dict[str, Any]) -> None:
+            self._import_official_skin(account)
+            self._emit_event("microsoft_login_done", {"ok": True, "account": _public_account(account)})
+
+        def on_err(err_msg: str) -> None:
+            self._emit_event("microsoft_login_done", {"ok": False, "error": err_msg})
+
+        return self._auth.start_microsoft_device_login(
+            client_id_override,
+            on_complete=on_ok,
+            on_error=on_err,
+        )
+
+    def start_microsoft_login(self, client_id_override: str = "") -> dict[str, Any]:
+        self._close_auth_popup()
+        info = self._auth.start_microsoft_login(client_id_override, open_browser=False)
+
+        if info.get("auth_provider") == "live" and self._window is not None and webview is not None:
+            completed = {"done": False}
+            popup = webview.create_window(
+                "Sign in with Microsoft — Obsidian Client",
+                url=info["login_url"],
+                width=520,
+                height=700,
+                resizable=True,
+                background_color="#050508",
+            )
+            self._auth_popup = popup
+
+            def handle_redirect(url: str) -> None:
+                if completed["done"]:
+                    return
+                if not url.startswith("https://login.live.com/oauth20_desktop.srf"):
+                    return
+                if "code=" not in url and "error=" not in url and "error_description=" not in url:
+                    return
+                completed["done"] = True
+                self._close_auth_popup()
+
+                def finish_live() -> None:
+                    try:
+                        account = self._auth.finish_microsoft_login(manual_redirect_url=url)
+                        self._import_official_skin(account)
+                        self._emit_event("microsoft_login_done", {"ok": True, "account": _public_account(account)})
+                    except Exception as exc:
+                        self._emit_event("microsoft_login_done", {"ok": False, "error": str(exc)})
+
+                threading.Thread(target=finish_live, daemon=True).start()
+
+            def on_loaded() -> None:
+                try:
+                    cur = popup.get_current_url() or ""
+                except Exception:
+                    cur = ""
+                if cur:
+                    handle_redirect(cur)
+
+            def on_closed() -> None:
+                self._auth_popup = None
+                if not completed["done"]:
+                    completed["done"] = True
+                    self._auth.cancel_microsoft_login()
+                    self._emit_event(
+                        "microsoft_login_done",
+                        {"ok": False, "cancelled": True, "error": "Microsoft sign-in window closed."},
+                    )
+
+            popup.events.loaded += on_loaded
+            popup.events.closed += on_closed
+            return {**info, "mode": "popup"}
+
+        webbrowser.open(info["login_url"])
+
+        def wait_callback() -> None:
+            try:
+                account = self._auth.finish_microsoft_login()
+                self._import_official_skin(account)
+                self._emit_event("microsoft_login_done", {"ok": True, "account": _public_account(account)})
+            except Exception as exc:
+                self._emit_event("microsoft_login_done", {"ok": False, "error": str(exc)})
+
+        threading.Thread(target=wait_callback, daemon=True).start()
+        return {**info, "mode": "browser"}
+
+    def finish_microsoft_login_manual(self, redirect_url: str) -> dict[str, Any]:
+        account = self._auth.finish_microsoft_login(manual_redirect_url=redirect_url)
+        self._import_official_skin(account)
+        return _public_account(account)
+
+    def refresh_official_account(self, account_id: str) -> dict[str, Any]:
+        account = self._auth.refresh_official_account(account_id)
+        self._import_official_skin(account)
+        return _public_account(account)
+
+    def link_official_mc_token(self, mc_token: str) -> dict[str, Any]:
+        account = self._auth.link_official_by_mc_token(mc_token)
+        self._import_official_skin(account)
+        return _public_account(account)
+
+    def open_azure_setup(self) -> dict[str, Any]:
+        url = "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade"
+        webbrowser.open(url)
+        return {"url": url, "redirect_uri": self._config.get("api_keys.microsoft_redirect_uri")}
+
+    # --- Skins Management ---
+    def get_skins_state(self) -> dict[str, Any]:
+        return self._skins.get_state()
+
+    def select_skin(self, skin_id: str) -> dict[str, Any]:
+        return self._skins.select_skin(skin_id)
+
+    def set_skin_model(self, skin_id: str, model: str) -> dict[str, Any]:
+        return self._skins.set_skin_model(skin_id, model)
+
+    def delete_skin(self, skin_id: str) -> dict[str, Any]:
+        return self._skins.delete_skin(skin_id)
+
+    def import_skin_user(self, username: str) -> dict[str, Any]:
+        return self._skins.import_from_username(username)
+
+    def import_skin_url(self, url: str, model: str = "classic") -> dict[str, Any]:
+        return self._skins.import_from_url(url, model=model)
+
+    def import_skin_base64(self, name: str, b64_data: str, model: str = "classic") -> dict[str, Any]:
+        return self._skins.import_from_base64(name, b64_data, model=model)
+
+    def pick_and_import_skin_file(self, model: str = "classic") -> dict[str, Any]:
+        if not self._window or webview is None:
+            raise RuntimeError("Window not attached.")
+        dialog_type = webview.FileDialog.OPEN if hasattr(webview, "FileDialog") else webview.OPEN_DIALOG
+        result = self._window.create_file_dialog(
+            dialog_type,
+            allow_multiple=False,
+            file_types=("Minecraft Skin PNG (*.png)",),
+        )
+        if not result:
+            return {"cancelled": True}
+        return {"cancelled": False, "state": self._skins.import_from_file(result[0], model=model)}
+
+    def apply_active_skin(self, skin_id: str = "") -> dict[str, Any]:
+        res = self._skins.apply_skin_to_active_account(skin_id or None)
+        if res.get("mode") == "cracked":
+            inst = self._engine.get_active_instance()
+            game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+            try:
+                self._skins.sync_offline_resource_pack(game_dir)
+            except Exception:
+                pass
+        return res
+
+    def reset_official_skin(self) -> dict[str, Any]:
+        return self._skins.reset_official_skin()
+
+    def apply_skin_addon(self, addon_id: str, skin_id: str = "") -> dict[str, Any]:
+        return self._skins.apply_addon_to_skin(skin_id or None, addon_id)
+
+    def sync_official_skin(self) -> dict[str, Any]:
+        return self._skins.sync_active_official_skin()
+
+    def install_skin_mod_addon(self) -> dict[str, Any]:
+        inst = self._engine.get_active_instance()
+        if inst.get("source") in ("modrinth", "curseforge"):
+            mc_ver = inst.get("mc_version") or self._config.get("last_version") or "1.21.4"
+            loader = inst.get("loader") or "fabric"
+            game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        elif inst.get("id") != "vanilla-latest":
+            mc_ver = inst.get("mc_version") or self._config.get("last_version") or "1.21.4"
+            loader = inst.get("loader") or self._config.get("last_loader") or "fabric"
+            game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        else:
+            mc_ver = self._config.get("last_version") or "1.21.4"
+            loader = self._config.get("last_loader") or "vanilla"
+            game_dir = MINECRAFT_DIR
+        return self._skins.install_customskinloader_addon(game_dir, mc_ver, loader)
+
+    def get_official_capes(self) -> list[dict[str, Any]]:
+        return self._skins.get_official_capes()
+
+    def set_official_cape(self, cape_id: str = "") -> dict[str, Any]:
+        return self._skins.set_official_cape(cape_id)
+
+    # --- Java Runtimes API (26 down to 8) ---
+    def get_java_catalog(self, force_refresh: bool = False) -> dict[str, Any]:
+        return self._java.get_java_catalog(force_refresh=force_refresh)
+
+    def install_java_version(self, major: int) -> dict[str, Any]:
+        def run() -> None:
+            try:
+                res = self._java.install_java_version(
+                    int(major),
+                    progress=lambda msg, cur, tot: self._emit_event(
+                        "progress",
+                        {
+                            "stage": msg,
+                            "current": cur,
+                            "total": tot,
+                            "percent": int((cur / tot) * 100) if tot > 0 else 0,
+                        },
+                    ),
+                )
+                self._emit_event("java_installed", {"ok": True, **res})
+            except Exception as exc:
+                self._emit_event("log", {"message": f"Java {major} download failed: {exc}", "level": "error"})
+                self._emit_event("java_installed", {"ok": False, "error": str(exc), "major": major})
+
+        threading.Thread(target=run, daemon=True).start()
+        return {"started": True}
+
+    # --- API Health & Optimization ---
+    def test_apis(self) -> dict[str, Any]:
+        cf = self._config.get("api_keys.curseforge_api_key", "")
+        mr = self._config.get("api_keys.modrinth_api_key", "")
+        return check_api_health(curseforge_key=cf, modrinth_key=mr)
+
+    def apply_hardware_tier(self, tier: str = "auto") -> dict[str, Any]:
+        """Auto-detect or apply Low / Medium / High hardware optimization preset across RAM, JVM, UI, and game options."""
+        detected = detect_hardware_profile()
+        target_tier = detected["detected_tier"] if tier == "auto" else tier
+        profile = compute_tier_profile(
+            target_tier,
+            total_ram_mb=detected["total_ram_mb"],
+            cpu_cores=detected["cpu_cores"],
+        )
+        updated = self._config.update(
+            {
+                "java": {
+                    "ram_mb": profile["ram_mb"],
+                    "min_ram_mb": profile["min_ram_mb"],
+                },
+                "optimization": {
+                    "hardware_tier": tier,
+                    "jvm_preset": profile["jvm_preset"],
+                    "parallel_downloads": profile["parallel_downloads"],
+                    "process_priority": profile["process_priority"],
+                    "lite_ui": profile["lite_ui"],
+                    "linux_gamemode": profile["linux_gamemode"],
+                    "linux_discrete_gpu": profile["linux_discrete_gpu"],
+                },
+            }
+        )
+        from launcher.fps_optimizer import apply_tier_game_options
+        opt_res = apply_tier_game_options(self._engine._active_game_dir(), profile)
+        return {"profile": profile, "config": updated, "options": opt_res}
+
+    def auto_tune_ram(self) -> dict[str, Any]:
+        """Compute and apply optimal Minecraft RAM allocation based on host memory."""
+        stats = self.get_system_stats()
+        total_mb = int(stats.get("total_ram_mb") or DEFAULT_SYSTEM_RAM_MB)
+        # Sweet spot: ~45% of system RAM, rounded to 512 MB, capped at 8192 MB to prevent GC pauses
+        raw_rec = int((total_mb * 0.45) // 512) * 512
+        rec_mb = max(2048, min(8192, raw_rec))
+        min_mb = min(rec_mb, 2048 if rec_mb >= 4096 else 1024)
+        updated = self._config.update({"java": {"ram_mb": rec_mb, "min_ram_mb": min_mb}})
+        return {"recommended_mb": rec_mb, "min_mb": min_mb, "config": updated}
+
+    def apply_hyperdrive_turbo(self) -> dict[str, Any]:
+        """1-Click Hyperdrive Turbo: optimal RAM + Hyperdrive JVM + ultra FPS options.txt + cache purge."""
+        ram_res = self.auto_tune_ram()
+        rec_mb = int(ram_res.get("recommended_mb") or 4096)
+        preset = "extreme_fps" if rec_mb <= 3072 else "hyperdrive"
+        updated = self._config.update(
+            {
+                "optimization": {
+                    "jvm_preset": preset,
+                    "process_priority": "high",
+                    "parallel_downloads": 16,
+                    "auto_tune_options": False,
+                }
+            }
+        )
+        opt_res = self._engine.optimize_game_options_now(extreme=True)
+        mod_cfg_res = self._engine.tune_active_mod_configs(overwrite=True)
+        cache_res = self._engine.optimize_launcher_cache()
+        return {
+            "preset": preset,
+            "recommended_mb": rec_mb,
+            "freed_mb": cache_res.get("freed_mb", 0),
+            "config": updated,
+            "options": opt_res,
+            "mod_configs": mod_cfg_res,
+        }
+
+    def optimize_launcher(self) -> dict[str, Any]:
+        cache_res = self._engine.optimize_launcher_cache()
+        stats = self.get_system_stats()
+        return {**cache_res, **stats}
+
+    def get_system_stats(self) -> dict[str, Any]:
+        if psutil is not None:
+            mem = psutil.virtual_memory()
+            return {
+                "cpu_percent": round(float(psutil.cpu_percent(interval=None)), 1),
+                "free_ram_mb": int(mem.available // (1024 * 1024)),
+                "total_ram_mb": int(mem.total // (1024 * 1024)),
+                "ram_used_percent": round(float(mem.percent), 1),
+            }
+        if os.name != "nt":
+            try:
+                meminfo: dict[str, int] = {}
+                for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        parts = v.strip().split()
+                        if parts and parts[0].isdigit():
+                            meminfo[k] = int(parts[0])
+                total_kb = meminfo.get("MemTotal", 0)
+                avail_kb = meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
+                if total_kb > 0:
+                    used_pct = round(max(0.0, min(100.0, (1.0 - (avail_kb / total_kb)) * 100.0)), 1)
+                    return {
+                        "cpu_percent": 0.0,
+                        "free_ram_mb": int(avail_kb // 1024),
+                        "total_ram_mb": int(total_kb // 1024),
+                        "ram_used_percent": used_pct,
+                    }
+            except OSError:
+                pass
+        return {
+            "cpu_percent": 0.0,
+            "free_ram_mb": DEFAULT_SYSTEM_RAM_MB // 2,
+            "total_ram_mb": DEFAULT_SYSTEM_RAM_MB,
+            "ram_used_percent": 50.0,
+        }
+
+    def restore_options_backup(self) -> dict[str, Any]:
+        return self._engine.restore_options_backup()
+
+
+
+    # --- Zero-File-Manager Content Suite (Mods, Resource Packs, Shaders, Worlds, Screenshots) ---
+    def _pick_single_file(self, file_types: tuple[str, ...]) -> str:
+        if webview is None or self._window is None:
+            raise RuntimeError("Native file dialog unavailable.")
+        res = self._window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False, file_types=file_types)
+        if not res:
+            return ""
+        return str(res[0])
+
+    def pick_and_import_mod(self) -> dict[str, Any]:
+        path = self._pick_single_file(("Minecraft Mod (*.jar)",))
+        if not path:
+            return {"cancelled": True}
+        return {"cancelled": False, "mods": self._engine.import_mod_file(path)}
+
+    def list_resource_packs(self) -> list[dict[str, Any]]:
+        return self._engine.list_resource_packs()
+
+    def pick_and_import_resource_pack(self) -> dict[str, Any]:
+        path = self._pick_single_file(("Resource Pack (*.zip)",))
+        if not path:
+            return {"cancelled": True}
+        return {"cancelled": False, "items": self._engine.import_resource_pack(path)}
+
+    def delete_resource_pack(self, filename: str) -> list[dict[str, Any]]:
+        return self._engine.delete_resource_pack(filename)
+
+    def list_shader_packs(self) -> list[dict[str, Any]]:
+        return self._engine.list_shader_packs()
+
+    def pick_and_import_shader_pack(self) -> dict[str, Any]:
+        path = self._pick_single_file(("Shader Pack (*.zip)",))
+        if not path:
+            return {"cancelled": True}
+        return {"cancelled": False, "items": self._engine.import_shader_pack(path)}
+
+    def delete_shader_pack(self, filename: str) -> list[dict[str, Any]]:
+        return self._engine.delete_shader_pack(filename)
+
+    def list_worlds(self) -> list[dict[str, Any]]:
+        return self._engine.list_worlds()
+
+    def pick_and_import_world(self) -> dict[str, Any]:
+        path = self._pick_single_file(("Minecraft World Archive (*.zip)",))
+        if not path:
+            return {"cancelled": True}
+        return {"cancelled": False, "worlds": self._engine.import_world_zip(path)}
+
+    def backup_world(self, world_name: str) -> dict[str, Any]:
+        return self._engine.backup_world(world_name)
+
+    def duplicate_world(self, world_name: str) -> list[dict[str, Any]]:
+        return self._engine.duplicate_world(world_name)
+
+    def delete_world(self, world_name: str) -> list[dict[str, Any]]:
+        return self._engine.delete_world(world_name)
+
+    def list_screenshots(self) -> list[dict[str, Any]]:
+        return self._engine.list_screenshots()
+
+    def delete_screenshot(self, filename: str) -> list[dict[str, Any]]:
+        return self._engine.delete_screenshot(filename)
+
+    def export_profile_archive(self, instance_id: str | None = None) -> dict[str, Any]:
+        return self._engine.export_profile_archive(instance_id)
+
+    def pick_and_import_profile(self) -> dict[str, Any]:
+        path = self._pick_single_file(("Obsidian Profile (*.obsprofile.zip;*.zip)", "All Files (*.*)"))
+        if not path:
+            return {"cancelled": True}
+        return {"cancelled": False, **self._engine.import_profile_archive(path)}
+
+    def run_preflight_check(self) -> dict[str, Any]:
+        """Run real-time pre-flight health diagnostics across Account, Java, RAM, GPU/Vulkan & Mods."""
+        from launcher.engine import _detect_nvidia_driver_major
+        import shutil as _shutil
+
+        checks: list[dict[str, str]] = []
+        active_acc = self._auth.get_active_account()
+        if active_acc:
+            checks.append({
+                "id": "account",
+                "status": "ok",
+                "title": f"Account Ready: {active_acc.get('username', 'Player')}",
+                "detail": f"Mode: {active_acc.get('type', 'offline').title()}",
+            })
+        else:
+            checks.append({
+                "id": "account",
+                "status": "warn",
+                "title": "No Active Account",
+                "detail": "Add an Offline or Microsoft account before launching.",
+            })
+
+        stats = self.get_system_stats()
+        ram_mb = int(self._config.get("java.ram_mb", 4096) or 4096)
+        free_mb = int(stats.get("free_ram_mb", 2048) or 2048)
+        ram_ok = ram_mb <= max(2048, int(stats.get("total_ram_mb", 8192) * 0.72))
+        checks.append({
+            "id": "ram",
+            "status": "ok" if ram_ok else "warn",
+            "title": f"RAM Allocation: {ram_mb} MB",
+            "detail": f"System Free: {free_mb} MB / Total: {stats.get('total_ram_mb', 0)} MB",
+        })
+
+        preset = str(self._config.get("optimization.jvm_preset", "obsidian_ultra"))
+        checks.append({
+            "id": "jvm",
+            "status": "ok",
+            "title": f"JVM Boost Engine: {preset.upper()}",
+            "detail": "LWJGL NoChecks + Zero-Stutter GC active.",
+        })
+
+        if is_linux():
+            nv_major = _detect_nvidia_driver_major()
+            backend = str(self._config.get("optimization.linux_display_backend", "auto"))
+            gm = bool(_shutil.which("gamemoderun"))
+            ion = bool(_shutil.which("ionice"))
+            gpu_detail = (
+                f"NVIDIA {nv_major}.xx detected • Backend: {backend.upper()} (XWayland Auto-Guard)"
+                if nv_major
+                else f"Mesa/Linux GPU • Backend: {backend.upper()}"
+            )
+            gpu_detail += f" • GameMode: {'Yes' if gm else 'No'} • FastIO: {'Yes' if ion else 'No'}"
+            checks.append({
+                "id": "linux_gpu",
+                "status": "ok",
+                "title": "Linux Vulkan & Display Guard",
+                "detail": gpu_detail,
+            })
+
+        inst = self._engine.get_active_instance()
+        mods = self._engine.list_instance_mods()
+        enabled_mods = sum(1 for m in mods if m.get("enabled"))
+        checks.append({
+            "id": "profile",
+            "status": "ok",
+            "title": f"Active Profile: {inst.get('name', 'Obsidian Default')}",
+            "detail": f"MC {inst.get('mc_version') or self._config.get('last_version', 'Latest')} • {inst.get('loader', 'vanilla').upper()} • {enabled_mods} active mods",
+        })
+
+        overall = "warn" if any(c["status"] == "warn" for c in checks) else "ok"
+        return {"overall": overall, "checks": checks}
+
+    def get_shift_gui_config(self) -> dict[str, Any]:
+        return self._engine.get_shift_gui_config()
+
+    def save_shift_gui_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        return self._engine.save_shift_gui_config(cfg)
+
+    def install_desktop_shortcut(self) -> dict[str, Any]:
+        return self._engine.install_desktop_shortcut()
+
+
+def _patch_pywebview_qt_pyside6() -> None:
+    """Fix PySide6 QWebEnginePage.setFeaturePermission(url, feature, int) TypeError in pywebview."""
+    try:
+        from PySide6.QtWebEngineCore import QWebEnginePage  # type: ignore[import-not-found]
+        _orig_set_perm = QWebEnginePage.setFeaturePermission
+        if not getattr(_orig_set_perm, "_obsidian_patched", False):
+            def _safe_set_feature_permission(self: Any, security_origin: Any, feature: Any, policy: Any) -> Any:
+                if isinstance(policy, int):
+                    policy = QWebEnginePage.PermissionPolicy(policy)
+                return _orig_set_perm(self, security_origin, feature, policy)
+            _safe_set_feature_permission._obsidian_patched = True  # type: ignore[attr-defined]
+            QWebEnginePage.setFeaturePermission = _safe_set_feature_permission  # type: ignore[method-assign]
+    except Exception:
+        pass
+    try:
+        import webview.platforms.qt as _wv_qt  # type: ignore[import-not-found]
+        from PySide6.QtWebEngineCore import QWebEnginePage  # type: ignore[import-not-found]
+        if hasattr(_wv_qt, "BrowserView") and hasattr(_wv_qt.BrowserView, "WebPage"):
+            def _safe_on_feature_permission(self: Any, url: Any, feature: Any) -> None:
+                self.setFeaturePermission(
+                    url,
+                    feature,
+                    QWebEnginePage.PermissionPolicy.PermissionDeniedByUser,
+                )
+            _wv_qt.BrowserView.WebPage.onFeaturePermissionRequested = _safe_on_feature_permission
+    except Exception:
+        pass
+
+
+def main() -> None:
+    still_missing = ensure_dependencies(auto_install=True)
+    global webview, psutil
+    if webview is None:
+        try:
+            import webview as _wv
+            webview = _wv
+        except ImportError:
+            pass
+    if psutil is None:
+        try:
+            import psutil as _ps
+            psutil = _ps
+        except ImportError:
+            pass
+    if still_missing:
+        print(f"[Obsidian Client] Warning: could not auto-install: {', '.join(still_missing)}", flush=True)
+    if webview is None:
+        hint = (
+            "On Linux run ./install_linux.sh (installs PyGObject/WebKitGTK or PyQt6 + requirements.txt)."
+            if is_linux()
+            else "Install via: pip install -r requirements.txt"
+        )
+        raise RuntimeError(f"pywebview is required to launch Obsidian Client. {hint}")
+    bridge = LauncherBridge()
+    def _prewarm_caches() -> None:
+        try:
+            from launcher.apis import fetch_mojang_versions, fetch_adoptium_available_releases
+            fetch_mojang_versions(force_refresh=False)
+            fetch_adoptium_available_releases(force_refresh=False)
+        except Exception:
+            pass
+    threading.Thread(target=_prewarm_caches, daemon=True).start()
+    threading.Thread(
+        target=ensure_rust_core_ready,
+        kwargs={"auto_install": True, "log_cb": lambda m: bridge.get_logs() if False else print(m, flush=True)},
+        daemon=True,
+    ).start()
+    index_html = _resource_path("ui/index.html")
+    icon_rel = "ui/icons/obsidian.ico" if is_windows() else "ui/icons/obsidian-256.png"
+    icon_path = _resource_path(icon_rel)
+    if not icon_path.exists():
+        icon_path = _resource_path("ui/icons/obsidian-64.png")
+
+    _patch_pywebview_qt_pyside6()
+    window = webview.create_window(
+        "Obsidian Client",
+        url=index_html.as_uri(),
+        js_api=bridge,
+        width=1320,
+        height=840,
+        min_size=(1040, 680),
+        background_color="#050508",
+    )
+    bridge.attach_window(window)
+
+    start_kwargs: dict[str, Any] = {"debug": False}
+    if icon_path.exists():
+        start_kwargs["icon"] = str(icon_path)
+    try:
+        webview.start(**start_kwargs)
+    except TypeError:
+        # Older pywebview builds on some Linux distros may not accept `icon`
+        webview.start(debug=False)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 3 and sys.argv[1] == "--shift-overlay":
+        from launcher.shift_overlay import run_overlay
+        _pid = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else 0
+        sys.exit(run_overlay(sys.argv[2], _pid))
+    main()

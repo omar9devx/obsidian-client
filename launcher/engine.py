@@ -1,0 +1,2778 @@
+"""Obsidian Boost Engine: Ultra-Fast Minecraft Core, 6 JVM Presets, 1-Click FPS Mod Suite, Mod Manager & Quick-Join."""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+from collections import deque
+import json
+import shlex
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import tempfile
+import time
+import uuid
+import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable
+
+from .apis import (
+    FPS_BOOST_SUITE,
+    HTTP_SESSION,
+    fetch_curseforge_files_batch,
+    fetch_mojang_versions,
+    resolve_modrinth_latest_file,
+    resolve_modrinth_version_file,
+)
+from .auth import AuthManager
+from .config import CACHE_DIR, DEFAULT_SYSTEM_RAM_MB, INSTANCES_DIR, MINECRAFT_DIR, ConfigStore, FEATURED_CRACKED_SERVERS, PARTNER_SERVERS
+from .java_manager import JavaManager, recommend_java_major
+from .crash_doctor import analyze_crash_log, ping_servers_batch
+from .download_manager import DownloadCancelledError, DownloadManager
+from .game_installer import GameInstaller
+from .rust_bridge import get_rust_core_status, rust_archive_dir, rust_clean_cache, rust_dir_stats, rust_fetch_json, rust_hash_batch, rust_hash_file, rust_ping_servers, rust_safe_extract_zip, rust_scan_mods, rust_scan_packs, rust_scan_screenshots, rust_scan_worlds, rust_verify_files
+from .platform_utils import is_linux, is_windows
+from .skins import SkinManager
+from .validators import validate_english_name, validate_server_address
+
+from launcher.fps_optimizer import (  # noqa: F401 — modular FPS engine re-exports
+    AIKAR_FLAGS,
+    FPS_FLAGS,
+    _backup_options_file,
+    _dedupe_flags,
+    _detect_nvidia_driver_major,
+    _write_text_atomic,
+    apply_safe_game_optimizations,
+    build_linux_launch_env_and_cmd,
+    build_optimized_jvm_args,
+    compute_chunk_builder_threads,
+    ensure_high_fps_options,
+    ensure_linux_mouse_fix,
+    fix_fullscreen_fps_cap,
+    get_fps_optimization_summary,
+    restore_options_backup,
+    tune_performance_mod_configs,
+)
+
+EventEmitter = Callable[[str, dict[str, Any]], None]
+
+
+_SENSITIVE_RE = re.compile(r"(--(?:accessToken|uuid|clientId|xuid)\s+\S+|Bearer\s+[A-Za-z0-9._-]+)")
+
+
+def _sanitize_log_line(line: str) -> str:
+    """Redact sensitive tokens, UUIDs, and local home directory paths from UI console logs."""
+    if not line:
+        return ""
+    masked = _SENSITIVE_RE.sub(lambda m: m.group(0).split()[0] + " [REDACTED]", line)
+    home_str = str(Path.home())
+    if home_str and len(home_str) > 3:
+        masked = masked.replace(home_str, "~")
+    return masked
+
+
+def _mll():
+    import minecraft_launcher_lib as mll
+
+    return mll
+
+
+def _scan_installed_version_ids(minecraft_dir: Path) -> set[str]:
+    versions_dir = minecraft_dir / "versions"
+    if not versions_dir.is_dir():
+        return set()
+    found: set[str] = set()
+    try:
+        with os.scandir(versions_dir) as it:
+            for entry in it:
+                if entry.is_dir() and os.path.isfile(os.path.join(entry.path, f"{entry.name}.json")):
+                    found.add(entry.name)
+    except OSError:
+        return set()
+    return found
+
+
+CURATED_MC_VERSIONS: list[dict[str, str]] = [
+    {"id": "26.4", "type": "release", "releaseTime": "2026-12-01T00:00:00+00:00", "tag": "Next-Gen"},
+    {"id": "26.3", "type": "release", "releaseTime": "2026-09-15T00:00:00+00:00", "tag": "Next-Gen"},
+    {"id": "26.2", "type": "release", "releaseTime": "2026-06-15T00:00:00+00:00", "tag": "Next-Gen"},
+    {"id": "26.1", "type": "release", "releaseTime": "2026-03-24T00:00:00+00:00", "tag": "Next-Gen"},
+    {"id": "1.21.11", "type": "release", "releaseTime": "2025-12-03T00:00:00+00:00", "tag": "1.21 Latest"},
+    {"id": "1.21.5", "type": "release", "releaseTime": "2025-03-25T00:00:00+00:00", "tag": "Modern"},
+    {"id": "1.21.4", "type": "release", "releaseTime": "2024-12-03T00:00:00+00:00", "tag": "LTS Modded"},
+    {"id": "1.21.1", "type": "release", "releaseTime": "2024-08-08T00:00:00+00:00", "tag": "Modpacks"},
+    {"id": "1.20.6", "type": "release", "releaseTime": "2024-04-29T00:00:00+00:00", "tag": ""},
+    {"id": "1.20.4", "type": "release", "releaseTime": "2023-12-07T00:00:00+00:00", "tag": "SMP"},
+    {"id": "1.20.1", "type": "release", "releaseTime": "2023-06-12T00:00:00+00:00", "tag": "Modding Gold"},
+    {"id": "1.19.4", "type": "release", "releaseTime": "2023-03-14T00:00:00+00:00", "tag": ""},
+    {"id": "1.18.2", "type": "release", "releaseTime": "2022-02-28T00:00:00+00:00", "tag": "Caves"},
+    {"id": "1.17.1", "type": "release", "releaseTime": "2021-07-06T00:00:00+00:00", "tag": ""},
+    {"id": "1.16.5", "type": "release", "releaseTime": "2021-01-15T00:00:00+00:00", "tag": "Nether SMP"},
+    {"id": "1.12.2", "type": "release", "releaseTime": "2017-09-18T00:00:00+00:00", "tag": "Classic Modded"},
+    {"id": "1.8.9", "type": "release", "releaseTime": "2015-12-09T00:00:00+00:00", "tag": "PvP Classic"},
+]
+_CURATED_TAGS = {item["id"]: item["tag"] for item in CURATED_MC_VERSIONS if item.get("tag")}
+
+
+def classify_mc_version(mc_version: str) -> dict[str, Any]:
+    """Return era, recommended Java major, and supported mod loaders for any MC version (1.8.9 to 26.4+)."""
+    v = (mc_version or "").strip()
+    java_major = recommend_java_major(v)
+    era = "legacy"
+    loaders = ["vanilla"]
+
+    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", v)
+    if m:
+        major = int(m.group(1))
+        minor = int(m.group(2))
+        patch = int(m.group(3) or 0)
+        if major >= 26:
+            era = "nextgen"
+            loaders = ["vanilla", "fabric", "neoforge", "forge", "quilt"]
+        elif major == 1:
+            if minor >= 20:
+                era = "modern"
+                loaders = ["vanilla", "fabric", "neoforge", "forge", "quilt"] if (minor > 20 or patch >= 1) else ["vanilla", "fabric", "forge", "quilt"]
+            elif minor >= 13:
+                era = "mid"
+                loaders = ["vanilla", "fabric", "forge", "quilt"] if minor >= 14 else ["vanilla", "forge"]
+            elif minor >= 8:
+                era = "classic"
+                loaders = ["vanilla", "forge"]
+            else:
+                era = "legacy"
+                loaders = ["vanilla"]
+    else:
+        m_snap = re.match(r"^(\d{2})w", v)
+        if m_snap:
+            yr = int(m_snap.group(1))
+            if yr >= 26:
+                era = "nextgen"
+                loaders = ["vanilla", "fabric", "neoforge", "quilt"]
+            elif yr >= 23:
+                era = "modern"
+                loaders = ["vanilla", "fabric", "neoforge", "quilt"]
+            elif yr >= 19:
+                era = "mid"
+                loaders = ["vanilla", "fabric", "quilt"]
+            else:
+                era = "classic"
+                loaders = ["vanilla"]
+
+    return {
+        "era": era,
+        "recommended_java": java_major,
+        "supported_loaders": loaders,
+        "quick_play": _supports_quick_play(v),
+        "popular_tag": _CURATED_TAGS.get(v, ""),
+    }
+
+
+
+
+OBSIDIAN_ULTRA_G1_FLAGS = [
+    "-XX:+UnlockExperimentalVMOptions",
+    "-XX:+UseG1GC",
+    "-XX:+ParallelRefProcEnabled",
+    "-XX:+AlwaysPreTouch",
+    "-XX:+DisableExplicitGC",
+    "-XX:+UseStringDeduplication",
+    "-XX:+PerfDisableSharedMem",
+    "-Dfml.earlyprogresswindow=false",
+    "-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=false",
+    "-XX:MaxGCPauseMillis=25",
+    "-XX:G1NewSizePercent=25",
+    "-XX:G1MaxNewSizePercent=40",
+    "-XX:G1HeapRegionSize=16M",
+    "-XX:G1ReservePercent=15",
+    "-XX:InitiatingHeapOccupancyPercent=20",
+    "-XX:G1MixedGCCountTarget=4",
+    "-XX:SurvivorRatio=32",
+]
+
+
+def _slugify(name: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip().lower()).strip("-")
+    return slug or f"instance-{int(time.time())}"
+
+
+def _supports_quick_play(mc_version: str) -> bool:
+    """Minecraft 1.20+ supports --quickPlayMultiplayer host:port; older versions use --server / --port."""
+    m = re.match(r"^(\d+)\.(\d+)", (mc_version or "").strip())
+    if not m:
+        return True
+    major, minor = int(m.group(1)), int(m.group(2))
+    return major >= 2 or (major == 1 and minor >= 20)
+
+
+
+
+
+
+
+
+
+
+
+def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+    """Extract a ZIP archive safely, rejecting path traversal, absolute paths, and symlinks."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    if rust_safe_extract_zip(zip_path, dest_dir) is not None:
+        return
+    root = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = zf.infolist()
+        for info in infos:
+            name = info.filename.replace("\\", "/")
+            parts = Path(name).parts
+            if not parts or name.startswith("/") or ".." in parts or ":" in parts[0]:
+                raise ValueError(f"Unsafe archive entry path: {info.filename}")
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise ValueError(f"Archive contains unsupported symbolic link: {info.filename}")
+            target = (root / Path(*parts)).resolve()
+            if not target.is_relative_to(root):
+                raise ValueError(f"Archive entry escapes target directory: {info.filename}")
+        for info in infos:
+            name = info.filename.replace("\\", "/")
+            parts = Path(name).parts
+            target = root / Path(*parts)
+            if info.is_dir() or name.endswith("/"):
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info) as src_f, target.open("wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
+
+
+
+
+def _valid_downloaded_mod(path: Path, expected_sha1: str = "") -> bool:
+    """Only report an existing, readable JAR as installed after verification."""
+    try:
+        if not path.is_file() or not zipfile.is_zipfile(path):
+            return False
+        if expected_sha1:
+            rust_h = rust_hash_file(path)
+            if rust_h and rust_h.get("sha1"):
+                return str(rust_h["sha1"]).lower() == expected_sha1.lower()
+            digest = hashlib.sha1()
+            with path.open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest().lower() == expected_sha1.lower()
+        return True
+    except OSError:
+        return False
+
+
+INTERNAL_MOD_FILENAME = "obsidianclient-core-internal.jar"
+INTERNAL_MOD_ASSET = Path(__file__).resolve().parent / "assets" / INTERNAL_MOD_FILENAME
+
+
+def _is_internal_obsidian_mod(filename: str) -> bool:
+    low = (filename or "").strip().lower()
+    return low in (INTERNAL_MOD_FILENAME, f"{INTERNAL_MOD_FILENAME}.disabled")
+
+
+def supports_obsidian_internal_mod(mc_version: str, loader: str) -> bool:
+    """Return True for all modded loaders (Fabric, Quilt, Forge, NeoForge) across all supported MC versions (excluding Vanilla)."""
+    ldr = (loader or "vanilla").strip().lower()
+    if ldr not in ("fabric", "quilt", "forge", "neoforge"):
+        return False
+    version = (mc_version or "").strip()
+    match = re.match(r"^(\d+)\.(\d+)", version)
+    if match:
+        major, minor = map(int, match.groups())
+        return major > 1 or (major == 1 and minor >= 20)
+    snapshot = re.match(r"^(\d{2})w\d{2}", version)
+    return bool(snapshot and int(snapshot.group(1)) >= 24)
+
+
+def ensure_obsidian_internal_mod(game_dir: Path, mc_version: str, loader: str) -> dict[str, Any]:
+    """Install/enforce required internal ObsidianClient mod on 1.20+ modded profiles; remove on vanilla or <1.20."""
+    mods_dir = Path(game_dir) / "mods"
+    target = mods_dir / INTERNAL_MOD_FILENAME
+    disabled_target = mods_dir / f"{INTERNAL_MOD_FILENAME}.disabled"
+    if not supports_obsidian_internal_mod(mc_version, loader):
+        removed = False
+        for cand in (target, disabled_target):
+            if cand.exists():
+                try:
+                    cand.unlink(missing_ok=True)
+                    removed = True
+                except OSError:
+                    pass
+        return {"active": False, "supported": False, "removed": removed}
+
+    if not INTERNAL_MOD_ASSET.is_file():
+        raise RuntimeError("ObsidianClient internal core mod asset is missing and required for 1.20+ modded profiles.")
+
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    if disabled_target.exists():
+        try:
+            disabled_target.unlink(missing_ok=True)
+        except OSError:
+            pass
+    asset_bytes = INTERNAL_MOD_ASSET.read_bytes()
+    expected_sha = hashlib.sha256(asset_bytes).hexdigest()
+    needs_write = not target.is_file() or target.stat().st_size != len(asset_bytes)
+    if not needs_write:
+        try:
+            current_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+            needs_write = current_sha != expected_sha
+        except OSError:
+            needs_write = True
+    if needs_write:
+        target.write_bytes(asset_bytes)
+    return {"active": True, "supported": True, "path": str(target), "sha256": expected_sha[:12]}
+
+
+def read_obsidian_telemetry(game_dir: Path) -> dict[str, Any]:
+    """Read live telemetry written by ObsidianClient internal core mod."""
+    tele_path = Path(game_dir) / "obsidian-telemetry.json"
+    if not tele_path.is_file():
+        return {"present": False, "live": False}
+    try:
+        data = json.loads(tele_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"present": False, "live": False}
+        updated_ms = int(data.get("updated_at_ms", 0) or 0)
+        age_sec = max(0.0, (time.time() * 1000.0 - updated_ms) / 1000.0) if updated_ms else 9999.0
+        is_live = data.get("status") == "running" and age_sec < 20.0
+        data["present"] = True
+        data["live"] = is_live
+        data["age_sec"] = round(age_sec, 1)
+        return data
+    except Exception:
+        return {"present": False, "live": False}
+
+
+
+
+DEFAULT_SHIFT_GUI_CONFIG: dict[str, Any] = {
+    "menu_key": "RSHIFT",
+    "menu_key_code": 344,
+    "active_preset": "pvp_pro",
+    "hud_scale": 1.0,
+    "bg_opacity": 0.78,
+    "accent_color": "#9161FF",
+    "text_shadow": True,
+    "global_chroma": False,
+    "snap_grid": True,
+    "modules": {
+        # 1-11: HUD Telemetry
+        "fps": {"id": "fps", "category": "hud", "enabled": True, "x": 2, "y": 3, "scale": 1.0, "chroma": False, "bg": True, "shadow": True, "opts": {"show_frametime": True, "dynamic_color": True, "brackets": True}},
+        "cps": {"id": "cps", "category": "pvp", "enabled": True, "x": 2, "y": 11, "scale": 1.0, "chroma": False, "bg": True, "shadow": True, "opts": {"show_rmb": True, "separator": "|", "peak_indicator": True}},
+        "ping": {"id": "ping", "category": "hud", "enabled": True, "x": 2, "y": 19, "scale": 1.0, "chroma": False, "bg": True, "shadow": True, "opts": {"color_by_ms": True, "show_ms_suffix": True, "hide_singleplayer": False}},
+        "coords": {"id": "coords", "category": "hud", "enabled": True, "x": 2, "y": 27, "scale": 1.0, "chroma": False, "bg": True, "shadow": True, "opts": {"layout": "horizontal", "show_facing": True, "show_chunk": False}},
+        "direction": {"id": "direction", "category": "hud", "enabled": True, "x": 40, "y": 3, "scale": 1.0, "chroma": False, "bg": True, "shadow": True, "opts": {"style": "lunar_bar", "show_degrees": True, "marker_color": "#9161FF"}},
+        "biome": {"id": "biome", "category": "hud", "enabled": False, "x": 2, "y": 35, "scale": 0.9, "chroma": False, "bg": True, "shadow": True, "opts": {"color_by_biome": True, "show_icon": True}},
+        "clock": {"id": "clock", "category": "hud", "enabled": False, "x": 85, "y": 18, "scale": 0.9, "chroma": False, "bg": True, "shadow": True, "opts": {"format_24h": True, "show_seconds": False, "show_date": False}},
+        "server_ip": {"id": "server_ip", "category": "hud", "enabled": False, "x": 2, "y": 43, "scale": 0.9, "chroma": False, "bg": True, "shadow": True, "opts": {"show_port": False, "show_icon": True, "hide_singleplayer": True}},
+        "memory": {"id": "memory", "category": "hud", "enabled": False, "x": 82, "y": 26, "scale": 0.9, "chroma": False, "bg": True, "shadow": True, "opts": {"show_percent": True, "show_gb": True, "warn_percent": 80}},
+        "speedometer": {"id": "speedometer", "category": "hud", "enabled": False, "x": 2, "y": 51, "scale": 0.9, "chroma": False, "bg": True, "shadow": True, "opts": {"unit": "b/s", "include_vertical": False, "decimals": 2}},
+        "day_counter": {"id": "day_counter", "category": "hud", "enabled": False, "x": 2, "y": 59, "scale": 0.9, "chroma": False, "bg": True, "shadow": True, "opts": {"prefix": "Day", "show_phase_icon": True}},
+        # 12-22: PvP Combat
+        "keystrokes": {"id": "keystrokes", "category": "pvp", "enabled": True, "x": 80, "y": 3, "scale": 1.0, "chroma": False, "bg": True, "shadow": True, "opts": {"show_mouse": True, "show_spacebar": True, "show_cps_inside": True, "fade_ms": 60}},
+        "togglesprint": {"id": "togglesprint", "category": "pvp", "enabled": True, "x": 2, "y": 87, "scale": 1.0, "chroma": False, "bg": True, "shadow": True, "opts": {"auto_on_join": True, "fly_boost": 2, "hide_hud_text": False}},
+        "togglesneak": {"id": "togglesneak", "category": "pvp", "enabled": False, "x": 2, "y": 79, "scale": 1.0, "chroma": False, "bg": True, "shadow": True, "opts": {"sneak_in_gui": False, "hold_override": True, "hide_hud_text": False}},
+        "armor": {"id": "armor", "category": "pvp", "enabled": True, "x": 84, "y": 72, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"orientation": "vertical", "durability_mode": "percent", "show_held_item": True, "low_alert": 20}},
+        "potions": {"id": "potions", "category": "pvp", "enabled": True, "x": 81, "y": 40, "scale": 1.0, "chroma": False, "bg": True, "shadow": True, "opts": {"show_duration": True, "blink_below_sec": 10, "compact_mode": False, "exclude_ambient": True}},
+        "combo": {"id": "combo", "category": "pvp", "enabled": True, "x": 2, "y": 67, "scale": 1.0, "chroma": False, "bg": True, "shadow": True, "opts": {"reset_after_sec": 3, "show_zero": False, "label_style": "Combo"}},
+        "reach": {"id": "reach", "category": "pvp", "enabled": True, "x": 2, "y": 75, "scale": 1.0, "chroma": False, "bg": True, "shadow": True, "opts": {"decimals": 2, "combat_only": True, "highlight_long_hit": True}},
+        "hit_color": {"id": "hit_color", "category": "pvp", "enabled": True, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"tint_color": "#FF3B3B", "opacity": 0.35, "affect_armor": True}},
+        "item_counter": {"id": "item_counter", "category": "pvp", "enabled": False, "x": 68, "y": 84, "scale": 0.9, "chroma": False, "bg": True, "shadow": True, "opts": {"track_arrows": True, "track_gapples": True, "track_pearls": True, "track_potions": True}},
+        "scoreboard": {"id": "scoreboard", "category": "pvp", "enabled": True, "x": 82, "y": 54, "scale": 0.9, "chroma": False, "bg": True, "shadow": True, "opts": {"hide_red_numbers": True, "compact_padding": True, "bg_opacity": 0.45}},
+        "bossbar": {"id": "bossbar", "category": "pvp", "enabled": True, "x": 38, "y": 11, "scale": 0.9, "chroma": False, "bg": False, "shadow": True, "opts": {"hide_bar": False, "compact_text": True, "custom_color": "#9161FF"}},
+        # 23-29: Visuals
+        "zoom": {"id": "zoom", "category": "visuals", "enabled": True, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"zoom_level": 4, "smooth_camera": True, "scroll_to_zoom": True, "zoom_key": "C"}},
+        "fullbright": {"id": "fullbright", "category": "visuals", "enabled": True, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"gamma_percent": 1200, "night_vision_fallback": True, "nether_end_boost": True}},
+        "crosshair": {"id": "crosshair", "category": "visuals", "enabled": True, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"style": "plus", "size": 8, "gap": 2, "dynamic_indicator": True}},
+        "time_changer": {"id": "time_changer", "category": "visuals", "enabled": False, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"preset": "noon", "custom_ticks": 6000}},
+        "weather_changer": {"id": "weather_changer", "category": "visuals", "enabled": False, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"weather": "clear", "disable_snow": True}},
+        "motion_blur": {"id": "motion_blur", "category": "visuals", "enabled": False, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"strength": 25, "min_fps_cutoff": 60}},
+        "freelook": {"id": "freelook", "category": "visuals", "enabled": True, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"key": "ALT", "invert_pitch": False, "smooth_return": True}},
+        # 30-33: Utility
+        "autogg": {"id": "autogg", "category": "utility", "enabled": True, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"message": "gg", "delay_ms": 400, "anti_spam": True}},
+        "waypoints": {"id": "waypoints", "category": "utility", "enabled": True, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"show_death_point": True, "show_beam": True, "show_distance": True, "max_distance": 2000}},
+        "chat_tweaks": {"id": "chat_tweaks", "category": "utility", "enabled": True, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"stack_duplicates": True, "show_timestamps": True, "unlimited_history": True, "transparent_bg": True}},
+        "screenshot_plus": {"id": "screenshot_plus", "category": "utility", "enabled": True, "x": 50, "y": 50, "scale": 1.0, "chroma": False, "bg": False, "shadow": True, "opts": {"auto_copy_clipboard": True, "clean_chat_link": True, "open_folder_btn": True}},
+    },
+}
+
+
+# Start with a small HUD; unimplemented legacy features and gameplay changes
+# must not be silently enabled on a fresh profile.
+for _legacy_id, _legacy_module in DEFAULT_SHIFT_GUI_CONFIG["modules"].items():
+    _legacy_module["enabled"] = _legacy_id in {"fps", "keystrokes"}
+
+# These modules are implemented by the desktop overlay. Keep legacy entries in
+# saved configurations for compatibility, but do not advertise them as working.
+for _mid, _category, _x, _y in (
+    ("cpu_hud", "hud", 2, 35), ("playtime", "hud", 2, 43),
+    ("no_bobbing", "visuals", 50, 50), ("no_autojump", "visuals", 50, 50),
+    ("no_distortion", "visuals", 50, 50), ("min_particles", "visuals", 50, 50),
+    ("no_clouds", "visuals", 50, 50), ("no_shadows", "visuals", 50, 50),
+    ("raw_mouse", "visuals", 50, 50),
+):
+    DEFAULT_SHIFT_GUI_CONFIG["modules"].setdefault(_mid, {
+        "id": _mid, "category": _category, "enabled": False, "x": _x, "y": _y,
+        "scale": 1.0, "chroma": False, "bg": True, "shadow": False, "opts": {},
+    })
+
+
+def _merge_shift_gui_payload(base: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return base
+    for k in ("menu_key", "menu_key_code", "active_preset", "hud_scale", "bg_opacity", "accent_color", "text_shadow", "global_chroma", "snap_grid", "hud_border"):
+        if k in payload:
+            base[k] = payload[k]
+    if isinstance(payload.get("modules"), dict):
+        for mid, mdata in payload["modules"].items():
+            if mid in base["modules"] and isinstance(mdata, dict):
+                target = base["modules"][mid]
+                for mk, mv in mdata.items():
+                    if mk == "opts" and isinstance(mv, dict):
+                        target.setdefault("opts", {}).update(mv)
+                    else:
+                        target[mk] = mv
+    return base
+
+
+def get_shift_gui_config(game_dir: Path) -> dict[str, Any]:
+    """Load Shift GUI overlay & HUD layout configuration for an instance, creating defaults if missing."""
+    import copy
+    cfg_path = Path(game_dir) / "config" / "obsidian-shiftgui.json"
+    base = copy.deepcopy(DEFAULT_SHIFT_GUI_CONFIG)
+    if cfg_path.is_file():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8", errors="ignore"))
+            _merge_shift_gui_payload(base, loaded)
+        except Exception:
+            pass
+    return base
+
+
+def save_shift_gui_config(game_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Persist Shift GUI configuration atomically into <game_dir>/config/obsidian-shiftgui.json."""
+    cfg = get_shift_gui_config(game_dir)
+    _merge_shift_gui_payload(cfg, payload)
+    cfg_path = Path(game_dir) / "config" / "obsidian-shiftgui.json"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=cfg_path.parent, delete=False) as tmp:
+            temp_path = Path(tmp.name)
+            json.dump(cfg, tmp, indent=2)
+        os.replace(temp_path, cfg_path)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+    return cfg
+
+
+
+
+
+
+def _detect_mrpack_loader(mrpack_path: Path) -> str:
+    """Inspect modrinth.index.json inside a .mrpack to detect its true mod loader."""
+    try:
+        with zipfile.ZipFile(mrpack_path, "r") as zf:
+            if "modrinth.index.json" in zf.namelist():
+                idx = json.loads(zf.read("modrinth.index.json").decode("utf-8"))
+                deps = idx.get("dependencies", {})
+                if "fabric-loader" in deps:
+                    return "fabric"
+                if "quilt-loader" in deps:
+                    return "quilt"
+                if "neoforge" in deps:
+                    return "neoforge"
+                if "forge" in deps:
+                    return "forge"
+    except Exception:
+        pass
+    return "fabric"
+
+
+
+
+
+
+
+
+
+
+
+class LauncherEngine:
+    """Core Obsidian Client engine: versions, modpacks, mods manager, FPS boost suite, and process runner."""
+
+    def __init__(
+        self,
+        config: ConfigStore,
+        auth: AuthManager,
+        java_mgr: JavaManager,
+        skins: SkinManager | None = None,
+        emit: EventEmitter | None = None,
+    ) -> None:
+        self._config = config
+        self._auth = auth
+        self._java = java_mgr
+        self._skins = skins
+        self._emit = emit or (lambda _ev, _payload: None)
+        self._active_process: subprocess.Popen[str] | None = None
+        self._overlay_process: subprocess.Popen[Any] | None = None
+        self._busy_lock = threading.Lock()
+        self._launch_lock = threading.Lock()
+        self._versions_cache: dict[str, Any] | None = None
+        self._versions_cache_ts: float = 0.0
+        net_cfg = self._config.get("network") or {}
+        init_workers = int(net_cfg.get("parallel_connections", 8) or 8)
+        self.downloads = DownloadManager(
+            default_workers=init_workers,
+            on_update=lambda st: self._emit("downloads_update", st),
+        )
+        self._ensure_default_instance()
+
+    def _log(self, message: str, level: str = "info") -> None:
+        self._emit("log", {"message": message, "level": level, "ts": time.strftime("%H:%M:%S")})
+
+    def _progress(self, stage: str, current: int, total: int, task_id: str = "") -> None:
+        pct = int((current / total) * 100) if total > 0 else 0
+        self._emit(
+            "progress",
+            {"stage": stage, "current": current, "total": total, "percent": min(100, max(0, pct)), "task_id": task_id},
+        )
+
+    def _ensure_default_instance(self) -> None:
+        instances = self._config.get("instances", [])
+        if not instances:
+            default_inst = {
+                "id": "vanilla-latest",
+                "name": "Obsidian Default",
+                "source": "vanilla",
+                "mc_version": "",
+                "loader": "vanilla",
+                "launch_version": "",
+                "game_dir": str(MINECRAFT_DIR),
+                "icon_url": "",
+                "created_at": int(time.time()),
+            }
+            self._config.set("instances", [default_inst])
+            self._config.set("selected_instance_id", "vanilla-latest")
+
+    def get_active_instance(self) -> dict[str, Any]:
+        selected_id = self._config.get("selected_instance_id", "vanilla-latest")
+        instances = self.list_instances()
+        inst = next((i for i in instances if i.get("id") == selected_id), None)
+        if inst:
+            return inst
+        return instances[0] if instances else {
+            "id": "vanilla-latest",
+            "name": "Obsidian Default",
+            "source": "vanilla",
+            "mc_version": self._config.get("last_version", "1.21.4"),
+            "loader": self._config.get("last_loader", "vanilla"),
+            "game_dir": str(MINECRAFT_DIR),
+        }
+
+    def get_versions(self, force_refresh: bool = False) -> dict[str, Any]:
+        """Fetch all Mojang versions (1.8.9 to 26.4+) enriched with era, Java, and loader metadata."""
+        now = time.time()
+        if not force_refresh and self._versions_cache is not None and (now - self._versions_cache_ts) < 120:
+            return self._versions_cache
+
+        offline = False
+        try:
+            manifest = fetch_mojang_versions(force_refresh=force_refresh)
+        except Exception:
+            offline = True
+            manifest = {"latest": {}, "versions": []}
+
+        installed_ids = _scan_installed_version_ids(MINECRAFT_DIR)
+        raw_versions = list(manifest.get("versions", []))
+        seen_ids = {v.get("id", "") for v in raw_versions if isinstance(v, dict)}
+        # Only supplement the manifest with locally installed vanilla metadata.
+        # Do not invent a latest release or offer unverified future versions.
+        if offline:
+            for version_id in sorted(installed_ids):
+                path = MINECRAFT_DIR / "versions" / version_id / f"{version_id}.json"
+                try:
+                    item = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(item, dict) and not item.get("inheritsFrom") and version_id not in seen_ids:
+                        raw_versions.append({"id": version_id, "type": item.get("type", "release"), "releaseTime": item.get("releaseTime", "")})
+                except (OSError, ValueError):
+                    continue
+
+        versions = []
+        for v in raw_versions:
+            vid = v.get("id", "")
+            if not vid:
+                continue
+            meta = classify_mc_version(vid)
+            versions.append({
+                "id": vid,
+                "type": v.get("type", "release"),
+                "releaseTime": v.get("releaseTime", ""),
+                "installed": vid in installed_ids,
+                "era": meta["era"],
+                "recommended_java": meta["recommended_java"],
+                "supported_loaders": meta["supported_loaders"],
+                "popular_tag": meta["popular_tag"],
+            })
+
+        latest = manifest.get("latest", {})
+        if not self._config.get("last_version") and latest.get("release"):
+            self._config.set("last_version", latest["release"])
+
+        res = {
+            "latest": latest,
+            "total": len(versions),
+            "versions": versions,
+            "installed_ids": sorted(installed_ids),
+            "offline": offline,
+        }
+        self._versions_cache = res
+        self._versions_cache_ts = time.time()
+        return res
+
+    def list_instances(self) -> list[dict[str, Any]]:
+        default_ram = int(self._config.get("java.ram_mb", 4096) or 4096)
+        enriched: list[dict[str, Any]] = []
+        for raw in self._config.get("instances", []):
+            item = dict(raw)
+            gdir = Path(item.get("game_dir") or MINECRAFT_DIR)
+            mods_dir = gdir / "mods"
+            mod_count = 0
+            if mods_dir.is_dir():
+                try:
+                    with os.scandir(mods_dir) as it:
+                        mod_count = sum(1 for e in it if e.is_file() and e.name.endswith(".jar"))
+                except OSError:
+                    mod_count = 0
+            item["mod_count"] = mod_count
+            item["ram_mb"] = int(item.get("ram_mb") or default_ram)
+            enriched.append(item)
+        return enriched
+
+    def create_instance(self, name: str, mc_version: str, loader: str = "vanilla") -> dict[str, Any]:
+        clean_name = validate_english_name(name, label="Profile name")
+        slug = _slugify(clean_name)
+        INSTANCES_DIR.mkdir(parents=True, exist_ok=True)
+        existing_ids = {str(i.get("id", "")) for i in self.list_instances()}
+        candidate = slug
+        counter = 2
+        while (INSTANCES_DIR / candidate).exists() or f"custom-{candidate}" in existing_ids:
+            candidate = f"{slug}-{counter}"
+            counter += 1
+        inst_dir = INSTANCES_DIR / candidate
+        inst_dir.mkdir()
+        inst = {
+            "id": f"custom-{candidate}",
+            "name": clean_name,
+            "source": loader or "vanilla",
+            "mc_version": mc_version,
+            "loader": loader or "vanilla",
+            "launch_version": "",
+            "game_dir": str(inst_dir),
+            "icon_url": "",
+            "created_at": int(time.time()),
+        }
+        self._save_instance(inst)
+        return inst
+
+    def update_instance(self, instance_id: str, mc_version: str | None = None, loader: str | None = None) -> dict[str, Any]:
+        instances = self.list_instances()
+        inst = next((i for i in instances if i.get("id") == instance_id), None)
+        if not inst:
+            raise ValueError("Profile not found")
+        changed = False
+        if mc_version and mc_version != inst.get("mc_version"):
+            inst["mc_version"] = mc_version
+            changed = True
+        if loader and loader != inst.get("loader"):
+            inst["loader"] = loader
+            if inst.get("source") not in ("modrinth", "curseforge"):
+                inst["source"] = loader
+            changed = True
+        if changed:
+            inst["launch_version"] = ""
+            self._save_instance(inst)
+        return inst
+
+    def select_instance(self, instance_id: str) -> dict[str, Any]:
+        instances = self.list_instances()
+        inst = next((i for i in instances if i.get("id") == instance_id), None)
+        if not inst:
+            raise ValueError("Profile not found")
+        self._config.set("selected_instance_id", instance_id)
+        if inst.get("mc_version"):
+            self._config.set("last_version", inst["mc_version"])
+        if inst.get("loader"):
+            self._config.set("last_loader", inst["loader"])
+        return inst
+
+    def copy_instance(self, instance_id: str) -> dict[str, Any]:
+        instances = self.list_instances()
+        src = next((i for i in instances if i.get("id") == instance_id), None)
+        if not src:
+            raise ValueError("Profile not found.")
+        source_dir = Path(src.get("game_dir") or MINECRAFT_DIR).resolve()
+        allowed_root = INSTANCES_DIR.resolve()
+        if source_dir != MINECRAFT_DIR.resolve() and allowed_root not in source_dir.parents:
+            raise ValueError("This profile is outside the managed instance directory and cannot be copied automatically.")
+        if not source_dir.is_dir():
+            raise FileNotFoundError("Profile folder not found.")
+        INSTANCES_DIR.mkdir(parents=True, exist_ok=True)
+        suffix = uuid.uuid4().hex[:8]
+        new_id = f"{src['id']}-copy-{suffix}"
+        new_dir = INSTANCES_DIR / _slugify(new_id)
+        shutil.copytree(source_dir, new_dir)
+        copy_inst = dict(src)
+        copy_inst["id"] = new_id
+        copy_inst["name"] = f"{src['name']} Copy {suffix}"[:32]
+        copy_inst["game_dir"] = str(new_dir)
+        copy_inst["created_at"] = int(time.time())
+        self._save_instance(copy_inst)
+        return copy_inst
+
+    def delete_instance(self, instance_id: str) -> list[dict[str, Any]]:
+        if instance_id == "vanilla-latest":
+            raise ValueError("Default profile cannot be deleted.")
+        instances = self.list_instances()
+        target = next((i for i in instances if i.get("id") == instance_id), None)
+        if not target:
+            raise ValueError("Profile not found.")
+        remaining = [i for i in instances if i.get("id") != instance_id]
+        if target.get("game_dir"):
+            target_path = Path(target["game_dir"]).resolve()
+            root = INSTANCES_DIR.resolve()
+            # Do not delete the instance root, shared directories, or external paths.
+            other_paths = (Path(i.get("game_dir") or MINECRAFT_DIR).resolve() for i in remaining)
+            shared = any(path == target_path or target_path in path.parents for path in other_paths)
+            if root in target_path.parents and not shared and target_path.is_dir():
+                shutil.rmtree(target_path)
+        self._config.set("instances", remaining)
+        if self._config.get("selected_instance_id") == instance_id:
+            self._config.set("selected_instance_id", remaining[0]["id"] if remaining else "vanilla-latest")
+        return remaining
+
+    # --- Per-Instance Installed Mods Manager (Better than Lunar Client!) ---
+    def _read_jar_mod_meta(self, jar_path: Path, fallback_name: str) -> dict[str, str]:
+        """Extract real mod name, version, description, and embedded PNG/JPG icon from a .jar archive (cached)."""
+        import base64
+        import re as _re
+        import zipfile as _zf
+
+        try:
+            st = jar_path.stat()
+            cache_key = (str(jar_path), st.st_mtime_ns, st.st_size)
+        except OSError:
+            return {"mod_id": "", "name": fallback_name, "version": "", "description": "", "icon_data": ""}
+
+        if not hasattr(self, "_mod_meta_cache"):
+            self._mod_meta_cache: dict[tuple[str, int, int], dict[str, str]] = {}
+        cached = self._mod_meta_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        meta = {"mod_id": "", "name": fallback_name, "version": "", "description": "", "icon_data": ""}
+        icon_candidates: list[str] = []
+        try:
+            with _zf.ZipFile(jar_path, "r") as zf:
+                names = set(zf.namelist())
+                if "fabric.mod.json" in names:
+                    try:
+                        data = json.loads(zf.read("fabric.mod.json").decode("utf-8", errors="replace"))
+                        if isinstance(data, dict):
+                            if data.get("id"):
+                                meta["mod_id"] = str(data["id"]).strip().lower()
+                            if data.get("name"):
+                                meta["name"] = str(data["name"]).strip()
+                            if data.get("version"):
+                                meta["version"] = str(data["version"]).strip()
+                            if data.get("description"):
+                                meta["description"] = str(data["description"]).strip()[:140]
+                            ic = data.get("icon")
+                            if isinstance(ic, str) and ic.strip():
+                                icon_candidates.append(ic.strip().lstrip("/"))
+                            elif isinstance(ic, dict) and ic:
+                                for _, v in sorted(ic.items(), key=lambda kv: str(kv[0]), reverse=True):
+                                    if isinstance(v, str) and v.strip():
+                                        icon_candidates.append(v.strip().lstrip("/"))
+                    except Exception:
+                        pass
+                elif "quilt.mod.json" in names:
+                    try:
+                        data = json.loads(zf.read("quilt.mod.json").decode("utf-8", errors="replace"))
+                        ql = data.get("quilt_loader") or {}
+                        md = ql.get("metadata") or {}
+                        if ql.get("id"):
+                            meta["mod_id"] = str(ql["id"]).strip().lower()
+                        if md.get("name"):
+                            meta["name"] = str(md["name"]).strip()
+                        if ql.get("version"):
+                            meta["version"] = str(ql["version"]).strip()
+                        if md.get("description"):
+                            meta["description"] = str(md["description"]).strip()[:140]
+                        ic = md.get("icon")
+                        if isinstance(ic, str) and ic.strip():
+                            icon_candidates.append(ic.strip().lstrip("/"))
+                    except Exception:
+                        pass
+                else:
+                    for toml_name in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
+                        if toml_name in names:
+                            try:
+                                txt = zf.read(toml_name).decode("utf-8", errors="replace")
+                                m_id = _re.search(r'modId\s*=\s*"([^"]+)"', txt)
+                                if m_id:
+                                    meta["mod_id"] = m_id.group(1).strip().lower()
+                                m_name = _re.search(r'displayName\s*=\s*"([^"]+)"', txt)
+                                m_ver = _re.search(r'version\s*=\s*"([^"]+)"', txt)
+                                m_logo = _re.search(r'logoFile\s*=\s*"([^"]+)"', txt)
+                                if m_name:
+                                    meta["name"] = m_name.group(1).strip()
+                                if m_ver and "${" not in m_ver.group(1):
+                                    meta["version"] = m_ver.group(1).strip()
+                                if m_logo:
+                                    icon_candidates.append(m_logo.group(1).strip().lstrip("/"))
+                            except Exception:
+                                pass
+                            break
+
+                for extra in ("icon.png", "logo.png", "pack.png"):
+                    if extra in names and extra not in icon_candidates:
+                        icon_candidates.append(extra)
+
+                for cand in icon_candidates:
+                    if cand in names:
+                        raw_bytes = zf.read(cand)
+                        if 64 <= len(raw_bytes) <= 131072:
+                            ext = cand.rsplit(".", 1)[-1].lower() if "." in cand else "png"
+                            mime = "image/jpeg" if ext in ("jpg", "jpeg") else ("image/webp" if ext == "webp" else "image/png")
+                            meta["icon_data"] = f"data:{mime};base64," + base64.b64encode(raw_bytes).decode("ascii")
+                            break
+        except Exception:
+            pass
+
+        if len(self._mod_meta_cache) > 512:
+            self._mod_meta_cache.clear()
+        self._mod_meta_cache[cache_key] = meta
+        return meta
+
+    _CONFLICT_MOD_GROUPS: tuple[set[str], ...] = (
+        {"sodium", "embeddium", "rubidium"},
+        {"lithium", "radium", "canary"},
+    )
+
+    def _mods_manifest_path(self, mods_dir: Path) -> Path:
+        return mods_dir / ".obsidian_mods.json"
+
+    def _load_mods_manifest(self, mods_dir: Path) -> dict[str, dict[str, Any]]:
+        p = self._mods_manifest_path(mods_dir)
+        if not p.is_file():
+            return {}
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_mods_manifest(self, mods_dir: Path, manifest: dict[str, dict[str, Any]]) -> None:
+        try:
+            mods_dir.mkdir(parents=True, exist_ok=True)
+            self._mods_manifest_path(mods_dir).write_text(
+                json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+        except OSError:
+            pass
+
+    def _record_mod_provenance(
+        self,
+        mods_dir: Path,
+        filename: str,
+        *,
+        source: str,
+        project_id: str = "",
+        slug: str = "",
+        version_id: str = "",
+        version_number: str = "",
+        mod_id: str = "",
+    ) -> list[str]:
+        """Deduplicate older/conflicting jars of the same mod and save launcher provenance."""
+        jar_path = mods_dir / filename
+        detected_id = mod_id.strip().lower()
+        if not detected_id and jar_path.is_file():
+            detected_id = self._read_jar_mod_meta(jar_path, filename).get("mod_id", "").strip().lower()
+
+        removed = self._deduplicate_mod_in_dir(
+            mods_dir,
+            keep_filename=filename,
+            mod_id=detected_id,
+            project_id=project_id,
+            slug=slug,
+        )
+        manifest = self._load_mods_manifest(mods_dir)
+        for rem in removed:
+            manifest.pop(rem, None)
+        manifest[filename] = {
+            "source": source,
+            "project_id": project_id,
+            "slug": slug.lower() if slug else "",
+            "version_id": version_id,
+            "version_number": version_number,
+            "mod_id": detected_id,
+            "installed_at": time.strftime("%Y-%m-%d %H:%M"),
+        }
+        self._save_mods_manifest(mods_dir, manifest)
+        return removed
+
+    def _deduplicate_mod_in_dir(
+        self,
+        mods_dir: Path,
+        keep_filename: str,
+        *,
+        mod_id: str = "",
+        project_id: str = "",
+        slug: str = "",
+    ) -> list[str]:
+        """Remove older versions or conflicting renderer jars (e.g., duplicate sodium) before/after install."""
+        if not mods_dir.exists():
+            return []
+        manifest = self._load_mods_manifest(mods_dir)
+        target_ids: set[str] = set()
+        if mod_id:
+            target_ids.add(mod_id.lower())
+            for grp in self._CONFLICT_MOD_GROUPS:
+                if mod_id.lower() in grp:
+                    target_ids.update(grp)
+        if slug:
+            target_ids.add(slug.lower())
+            for grp in self._CONFLICT_MOD_GROUPS:
+                if slug.lower() in grp:
+                    target_ids.update(grp)
+
+        removed: list[str] = []
+        keep_low = keep_filename.lower()
+        for entry in list(mods_dir.iterdir()):
+            if not entry.is_file() or _is_internal_obsidian_mod(entry.name):
+                continue
+            low = entry.name.lower()
+            if low == keep_low or not (low.endswith(".jar") or low.endswith(".jar.disabled")):
+                continue
+            rec = manifest.get(entry.name) or {}
+            rec_pid = str(rec.get("project_id") or "").strip()
+            rec_slug = str(rec.get("slug") or "").strip().lower()
+            rec_mid = str(rec.get("mod_id") or "").strip().lower()
+            is_dup = False
+            if project_id and rec_pid and rec_pid == project_id:
+                is_dup = True
+            elif target_ids and (rec_slug in target_ids or rec_mid in target_ids):
+                is_dup = True
+            elif target_ids:
+                jar_mid = self._read_jar_mod_meta(entry, entry.name).get("mod_id", "").strip().lower()
+                if jar_mid and jar_mid in target_ids:
+                    is_dup = True
+            if is_dup:
+                try:
+                    entry.unlink()
+                    removed.append(entry.name)
+                except OSError:
+                    pass
+        return removed
+
+    def set_all_instance_mods_enabled(self, enabled: bool) -> list[dict[str, Any]]:
+        """Bulk enable or disable all mods in the active profile."""
+        inst = self.get_active_instance()
+        mods_dir = Path(inst.get("game_dir") or MINECRAFT_DIR) / "mods"
+        if not mods_dir.exists():
+            return []
+        manifest = self._load_mods_manifest(mods_dir)
+        changed = False
+        for entry in list(mods_dir.iterdir()):
+            if not entry.is_file():
+                continue
+            if enabled and entry.name.endswith(".jar.disabled"):
+                new_name = entry.name[:-9]
+                entry.rename(mods_dir / new_name)
+                if entry.name in manifest:
+                    manifest[new_name] = manifest.pop(entry.name)
+                changed = True
+            elif not enabled and entry.name.endswith(".jar"):
+                new_name = entry.name + ".disabled"
+                entry.rename(mods_dir / new_name)
+                if entry.name in manifest:
+                    manifest[new_name] = manifest.pop(entry.name)
+                changed = True
+        if changed:
+            self._save_mods_manifest(mods_dir, manifest)
+        return self.list_instance_mods()
+
+    def check_instance_mod_updates(self) -> dict[str, dict[str, Any]]:
+        """Check Modrinth for newer compatible builds of installed mods in the active profile."""
+        inst = self.get_active_instance()
+        target_mc = (inst.get("mc_version") or self._config.get("last_version") or "1.21.4").strip()
+        target_loader = (inst.get("loader") or self._config.get("last_loader") or "fabric").strip().lower()
+        if target_loader in ("", "vanilla"):
+            target_loader = "fabric"
+        mr_key = self._config.get("api_keys.modrinth_api_key", "")
+        mods = self.list_instance_mods()
+        updates: dict[str, dict[str, Any]] = {}
+
+        def _check_one(mod: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+            pid = (mod.get("project_id") or mod.get("slug") or mod.get("mod_id") or "").strip()
+            if not pid:
+                return mod["filename"], None
+            try:
+                latest = resolve_modrinth_latest_file(pid, target_mc, target_loader, api_key=mr_key)
+                if not latest:
+                    return mod["filename"], None
+                cur_vid = str(mod.get("version_id") or "").strip()
+                cur_ver = str(mod.get("version") or "").strip()
+                lat_vid = str(latest.get("version_id") or "").strip()
+                lat_ver = str(latest.get("version_number") or "").strip()
+                lat_file = Path(str(latest.get("filename") or "")).name
+                cur_base = mod["filename"][:-9] if mod["filename"].endswith(".disabled") else mod["filename"]
+                is_outdated = False
+                if cur_vid and lat_vid and cur_vid != lat_vid:
+                    is_outdated = True
+                elif lat_file and cur_base.lower() != lat_file.lower() and (not cur_ver or (lat_ver and cur_ver != lat_ver)):
+                    is_outdated = True
+                return mod["filename"], {
+                    "update_available": is_outdated,
+                    "project_id": latest.get("project_id") or pid,
+                    "latest_version_id": lat_vid,
+                    "latest_version_number": lat_ver,
+                    "latest_filename": lat_file,
+                    "download_url": latest.get("download_url", ""),
+                }
+            except Exception:
+                return mod["filename"], None
+
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(mods)))) as pool:
+            for fname, info in pool.map(_check_one, mods):
+                if info:
+                    updates[fname] = info
+        return updates
+
+    def list_instance_mods(self) -> list[dict[str, Any]]:
+        inst = self.get_active_instance()
+        mods_dir = Path(inst.get("game_dir") or MINECRAFT_DIR) / "mods"
+        if not mods_dir.exists():
+            return []
+        manifest = self._load_mods_manifest(mods_dir)
+        rust_mods = rust_scan_mods(mods_dir)
+        if rust_mods is not None:
+            rust_mods = [rm for rm in rust_mods if not _is_internal_obsidian_mod(str(rm.get("filename") or ""))]
+            for rm in rust_mods:
+                fn = str(rm.get("filename") or "")
+                prov = manifest.get(fn) or {}
+                src_tag = str(prov.get("source") or "manual")
+                rm.setdefault("mod_id", str(prov.get("mod_id") or ""))
+                rm["source"] = src_tag
+                rm["installed_by_launcher"] = src_tag in ("fps_suite", "modhub", "imported")
+                rm["project_id"] = str(prov.get("project_id") or "")
+                rm["slug"] = str(prov.get("slug") or "")
+                rm["version_id"] = str(prov.get("version_id") or "")
+                rm["installed_at"] = str(prov.get("installed_at") or "")
+            return rust_mods
+        result: list[dict[str, Any]] = []
+        entries = sorted((Path(de.path) for de in os.scandir(mods_dir) if de.is_file()), key=lambda p: p.name.lower())
+        for entry in entries:
+            if _is_internal_obsidian_mod(entry.name):
+                continue
+            low = entry.name.lower()
+            if low.endswith(".jar"):
+                enabled = True
+                display = entry.name[:-4]
+            elif low.endswith(".jar.disabled"):
+                enabled = False
+                display = entry.name[:-13]
+            else:
+                continue
+            try:
+                size_kb = round(entry.stat().st_size / 1024, 1)
+            except OSError:
+                size_kb = 0.0
+            meta = self._read_jar_mod_meta(entry, display)
+            prov = manifest.get(entry.name) or manifest.get(entry.name[:-9] if entry.name.endswith(".disabled") else entry.name + ".disabled") or {}
+            src_tag = str(prov.get("source") or "manual")
+            result.append(
+                {
+                    "filename": entry.name,
+                    "mod_id": meta.get("mod_id") or str(prov.get("mod_id") or ""),
+                    "name": meta["name"] or display,
+                    "display_name": meta["name"] or display,
+                    "version": meta["version"] or str(prov.get("version_number") or ""),
+                    "description": meta["description"],
+                    "icon_data": meta["icon_data"],
+                    "source": src_tag,
+                    "installed_by_launcher": src_tag in ("fps_suite", "modhub", "imported"),
+                    "project_id": str(prov.get("project_id") or ""),
+                    "slug": str(prov.get("slug") or ""),
+                    "version_id": str(prov.get("version_id") or ""),
+                    "installed_at": str(prov.get("installed_at") or ""),
+                    "enabled": enabled,
+                    "size_kb": size_kb,
+                }
+            )
+        return result
+
+    def toggle_instance_mod(self, filename: str) -> list[dict[str, Any]]:
+        inst = self.get_active_instance()
+        mods_dir = Path(inst.get("game_dir") or MINECRAFT_DIR) / "mods"
+        safe_name = Path(filename).name
+        if _is_internal_obsidian_mod(safe_name):
+            raise ValueError("ObsidianClient internal core mod is required and cannot be disabled.")
+        target = mods_dir / safe_name
+        if not target.is_file():
+            raise ValueError(f"Mod file not found: {safe_name}")
+        if safe_name.endswith(".jar.disabled"):
+            new_path = mods_dir / safe_name[:-9]
+        elif safe_name.endswith(".jar"):
+            new_path = mods_dir / f"{safe_name}.disabled"
+        else:
+            raise ValueError("Unsupported mod file extension.")
+        if new_path.exists():
+            raise ValueError(f"Cannot toggle mod: {new_path.name} already exists.")
+        target.rename(new_path)
+        self._log(f"{'Enabled' if new_path.name.endswith('.jar') else 'Disabled'} mod: {new_path.name}")
+        return self.list_instance_mods()
+
+    def delete_instance_mod(self, filename: str) -> list[dict[str, Any]]:
+        inst = self.get_active_instance()
+        mods_dir = Path(inst.get("game_dir") or MINECRAFT_DIR) / "mods"
+        safe_name = Path(filename).name
+        if _is_internal_obsidian_mod(safe_name):
+            raise ValueError("ObsidianClient internal core mod is required and cannot be removed.")
+        target = mods_dir / safe_name
+        if target.is_file():
+            target.unlink(missing_ok=True)
+            manifest = self._load_mods_manifest(mods_dir)
+            if safe_name in manifest:
+                manifest.pop(safe_name, None)
+                self._save_mods_manifest(mods_dir, manifest)
+            self._log(f"Deleted mod: {safe_name}", "warn")
+        return self.list_instance_mods()
+
+    # --- 1-Click FPS Boost Mod Suite Installer (Sodium + Lithium + FerriteCore + EntityCulling + ImmediatelyFast + ModernFix) ---
+    def install_fps_boost_suite(self, mc_version: str = "", loader: str = "") -> dict[str, Any]:
+        """Auto-install the curated open-source FPS Boost mod suite from Modrinth in parallel."""
+        inst = self.get_active_instance()
+        target_mc = (mc_version or inst.get("mc_version") or self._config.get("last_version") or "1.21.4").strip()
+        target_loader = (loader or inst.get("loader") or self._config.get("last_loader") or "fabric").strip().lower()
+        if target_loader == "vanilla":
+            target_loader = "fabric"
+            if inst.get("id") != "vanilla-latest" and inst.get("source") not in ("modrinth", "curseforge"):
+                inst["loader"] = "fabric"
+                inst["source"] = "fabric"
+                inst["launch_version"] = ""
+                self._save_instance(inst)
+            else:
+                self._config.set("last_loader", "fabric")
+
+        game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        mods_dir = game_dir / "mods"
+        mods_dir.mkdir(parents=True, exist_ok=True)
+        mr_key = self._config.get("api_keys.modrinth_api_key", "")
+        workers = max(2, min(16, int(self._config.get("optimization.parallel_downloads", 12))))
+
+        self._log(f"Resolving Obsidian FPS Boost Suite for MC {target_mc} ({target_loader})...")
+        installed: list[str] = []
+        skipped: list[str] = []
+
+        def _resolve_one(spec: dict[str, str]) -> tuple[dict[str, str], dict[str, Any] | None]:
+            info = resolve_modrinth_latest_file(spec["slug"], target_mc, target_loader, api_key=mr_key)
+            if not info and target_loader == "quilt":
+                info = resolve_modrinth_latest_file(spec["slug"], target_mc, "fabric", api_key=mr_key)
+            if not info and spec.get("fallback_slug"):
+                info = resolve_modrinth_latest_file(spec["fallback_slug"], target_mc, target_loader, api_key=mr_key)
+            return spec, info
+
+        resolved: list[tuple[dict[str, str], dict[str, Any], Path]] = []
+        with ThreadPoolExecutor(max_workers=min(workers, len(FPS_BOOST_SUITE))) as pool:
+            for spec, info in pool.map(_resolve_one, FPS_BOOST_SUITE):
+                if not info:
+                    skipped.append(spec["name"])
+                    self._log(f"FPS Boost: skipped {spec['name']} (No compatible build)", "warn")
+                else:
+                    dest = mods_dir / Path(info["filename"]).name
+                    resolved.append((spec, info, dest))
+
+        if resolved:
+            dl_task_id = self.downloads.create_task(
+                f"Obsidian FPS Suite ({len(resolved)} mods)",
+                category="mods",
+                stage=f"Downloading {len(resolved)} FPS mods...",
+                workers=workers,
+            )
+            try:
+                batch_items = [
+                    {
+                        "url": info["download_url"],
+                        "dest": str(dest),
+                        "sha1": str(info.get("sha1") or ""),
+                        "size": int(info.get("size") or 0),
+                    }
+                    for _, info, dest in resolved
+                ]
+                batch_result = self.downloads.download_batch_parallel(
+                    dl_task_id,
+                    batch_items,
+                    workers=workers,
+                    stage_prefix="FPS Suite",
+                    on_progress=lambda stg, cur, tot: self._progress(stg, cur, tot, task_id=dl_task_id),
+                )
+                if int(batch_result.get("failed") or 0):
+                    self.downloads.fail_task(dl_task_id, f"{batch_result['failed']} downloads failed; see skipped mods")
+                else:
+                    self.downloads.complete_task(dl_task_id, stage=f"Downloaded {len(resolved)} FPS mods")
+            except DownloadCancelledError:
+                self.downloads.cancel_task(dl_task_id)
+                raise
+            except Exception as exc:
+                self.downloads.fail_task(dl_task_id, str(exc))
+                raise
+
+            for spec, info, dest in resolved:
+                if _valid_downloaded_mod(dest, str(info.get("sha1") or "")):
+                    self._record_mod_provenance(
+                        mods_dir,
+                        dest.name,
+                        source="fps_suite",
+                        project_id=str(info.get("project_id") or ""),
+                        slug=spec["slug"],
+                        version_id=str(info.get("version_id") or ""),
+                        version_number=str(info.get("version_number") or ""),
+                    )
+                    installed.append(spec["name"])
+                    self._log(f"FPS Boost: installed {spec['name']} ({dest.name})", "success")
+                else:
+                    skipped.append(spec["name"])
+                    self._log(f"FPS Boost: skipped {spec['name']} (missing or invalid file)", "warn")
+
+        self._progress("Complete" if not skipped else "Complete with skipped mods", 100, 100)
+        return {
+            "mc_version": target_mc,
+            "loader": target_loader,
+            "installed": installed,
+            "skipped": skipped,
+            "mods_dir": str(mods_dir),
+        }
+
+    # --- Quick-Join Favorite Servers ---
+    def get_partner_servers(self) -> list[dict[str, Any]]:
+        """Return official partner servers collaborated with Obsidian Client."""
+        return [dict(item) for item in PARTNER_SERVERS]
+
+    def get_featured_servers(self) -> list[dict[str, Any]]:
+        """Return curated list of verified popular cracked/offline-mode Minecraft servers."""
+        return [dict(item) for item in FEATURED_CRACKED_SERVERS]
+
+    def ping_all_servers(self) -> dict[str, dict[str, Any]]:
+        """Concurrently measure TCP latency to partner, featured cracked, and user-saved servers."""
+        addrs: list[str] = []
+        seen: set[str] = set()
+        for item in list(PARTNER_SERVERS) + list(FEATURED_CRACKED_SERVERS) + list(self._config.get("servers", [])):
+            addr = str(item.get("address", "")).strip()
+            if addr and addr.lower() not in seen:
+                seen.add(addr.lower())
+                addrs.append(addr)
+        rust_res = rust_ping_servers(addrs, timeout=2.0)
+        if rust_res is not None:
+            return rust_res
+        return ping_servers_batch(addrs, timeout=2.0)
+
+    def add_server(self, name: str, address: str, tag: str = "Custom") -> list[dict[str, str]]:
+        clean_name = validate_english_name(name, label="Server name")
+        clean_addr = validate_server_address(address)
+        servers = self._config.get("servers", [])
+        for existing in servers:
+            if str(existing.get("address", "")).strip().lower() == clean_addr.lower():
+                return servers
+        srv_id = f"srv-{_slugify(clean_name)}-{int(time.time()) % 10000}"
+        servers.append({"id": srv_id, "name": clean_name, "address": clean_addr, "tag": (tag or "Custom")[:24]})
+        self._config.set("servers", servers)
+        return servers
+
+    def remove_server(self, server_id: str) -> list[dict[str, str]]:
+        servers = self._config.get("servers", [])
+        target = next((s for s in servers if s.get("id") == server_id), None)
+        remaining = [s for s in servers if s.get("id") != server_id]
+        self._config.set("servers", remaining)
+        if target and self._config.get("quick_join_server") == target.get("address"):
+            self._config.set("quick_join_server", "")
+        return remaining
+
+    def _mll_callbacks(self, task_id: str = "") -> dict[str, Any]:
+        state = {"max": 100, "status": "Preparing..."}
+
+        def set_status(text: str) -> None:
+            if task_id:
+                self.downloads.check_cancelled(task_id)
+                self.downloads.update_task(task_id, stage=text)
+            state["status"] = text
+            self._log(text)
+            self._progress(text, 0, state["max"], task_id=task_id)
+
+        def set_progress(val: int) -> None:
+            if task_id:
+                self.downloads.check_cancelled(task_id)
+                pct = int((val / max(1, state["max"])) * 100)
+                self.downloads.update_task(task_id, progress=max(0, min(100, pct)), stage=state["status"])
+            self._progress(state["status"], val, state["max"], task_id=task_id)
+
+        def set_max(val: int) -> None:
+            state["max"] = max(1, val)
+
+        return {"setStatus": set_status, "setProgress": set_progress, "setMax": set_max}
+
+    def prefetch_minecraft_version_parallel(self, mc_version: str, task_id: str, workers: int | None = None) -> dict[str, Any]:
+        """Pre-download Minecraft client.jar, libraries, and asset objects using 8+ parallel connections (Rust or Python Turbo)."""
+        import platform as _plat
+        import requests as _req
+
+        self.downloads.check_cancelled(task_id)
+        w = int(workers or self.downloads.default_workers)
+        self.downloads.update_task(task_id, force=True, stage=f"Fetching Mojang manifest for {mc_version}...", workers=w)
+        self._progress(f"Fetching Mojang manifest for {mc_version}...", 2, 100, task_id=task_id)
+
+        manifest_url = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+        manifest = rust_fetch_json(manifest_url, timeout_ms=12000)
+        if not isinstance(manifest, dict):
+            resp = self.downloads._session.get(manifest_url, timeout=(6, 15))
+            resp.raise_for_status()
+            manifest = resp.json()
+        ver_entry = next((v for v in manifest.get("versions", []) if v.get("id") == mc_version), None)
+        if not ver_entry or not ver_entry.get("url"):
+            return {"prefetched": 0, "skipped": True}
+
+        self.downloads.check_cancelled(task_id)
+        v_json = rust_fetch_json(ver_entry["url"], timeout_ms=12000)
+        if not isinstance(v_json, dict):
+            v_resp = self.downloads._session.get(ver_entry["url"], timeout=(6, 15))
+            v_resp.raise_for_status()
+            v_json = v_resp.json()
+
+        ver_dir = MINECRAFT_DIR / "versions" / mc_version
+        ver_dir.mkdir(parents=True, exist_ok=True)
+        (ver_dir / f"{mc_version}.json").write_text(json.dumps(v_json), encoding="utf-8")
+
+        cur_os = "windows" if os.name == "nt" else ("osx" if _plat.system() == "Darwin" else "linux")
+        items: list[dict[str, Any]] = []
+
+        client_dl = (v_json.get("downloads") or {}).get("client") or {}
+        if client_dl.get("url"):
+            items.append({
+                "url": client_dl["url"],
+                "dest": str(ver_dir / f"{mc_version}.jar"),
+                "sha1": client_dl.get("sha1", ""),
+                "size": int(client_dl.get("size") or 0),
+            })
+
+        for lib in v_json.get("libraries", []):
+            rules = lib.get("rules")
+            if rules:
+                allowed = False
+                for r in rules:
+                    os_rule = (r.get("os") or {}).get("name")
+                    if os_rule is None or os_rule == cur_os:
+                        allowed = r.get("action") == "allow"
+                if not allowed:
+                    continue
+            dl = (lib.get("downloads") or {}).get("artifact") or {}
+            if dl.get("url") and dl.get("path"):
+                items.append({
+                    "url": dl["url"],
+                    "dest": str(MINECRAFT_DIR / "libraries" / dl["path"]),
+                    "sha1": dl.get("sha1", ""),
+                    "size": int(dl.get("size") or 0),
+                })
+
+        asset_idx = v_json.get("assetIndex") or {}
+        if asset_idx.get("url") and asset_idx.get("id"):
+            self.downloads.check_cancelled(task_id)
+            idx_path = MINECRAFT_DIR / "assets" / "indexes" / f"{asset_idx['id']}.json"
+            idx_path.parent.mkdir(parents=True, exist_ok=True)
+            a_resp = self.downloads._session.get(asset_idx["url"], timeout=(6, 15))
+            a_resp.raise_for_status()
+            idx_path.write_bytes(a_resp.content)
+            objects = (a_resp.json().get("objects") or {})
+            seen_hashes: set[str] = set()
+            for obj in objects.values():
+                h = obj.get("hash", "")
+                if len(h) >= 4 and h not in seen_hashes:
+                    seen_hashes.add(h)
+                    items.append({
+                        "url": f"https://resources.download.minecraft.net/{h[:2]}/{h}",
+                        "dest": str(MINECRAFT_DIR / "assets" / "objects" / h[:2] / h),
+                        "sha1": h,
+                        "size": int(obj.get("size") or 0),
+                    })
+
+        missing = rust_verify_files(items, workers=w)
+        if missing is None:
+            missing = [it for it in items if not Path(it["dest"]).is_file()]
+        if not missing:
+            self._log(f"All {len(items)} files for Minecraft {mc_version} already cached locally.")
+            return {"prefetched": 0, "total": len(items), "cached": True}
+
+        self._log(f"Downloading {len(missing)} files for {mc_version}...")
+        return self.downloads.download_batch_parallel(
+            task_id,
+            missing,
+            workers=w,
+            stage_prefix=f"Minecraft {mc_version}",
+            on_progress=lambda stg, cur, tot: self._progress(stg, cur, tot, task_id=task_id),
+        )
+
+    def _find_installed_loader_version_id(self, mc_version: str, loader: str, loader_version: str | None = None) -> str | None:
+        """Locate an already-installed modded version directory matching mc_version and loader."""
+        loader_clean = (loader or "").strip().lower()
+        versions_dir = MINECRAFT_DIR / "versions"
+        if not versions_dir.is_dir() or not loader_clean or loader_clean == "vanilla":
+            return None
+        candidates: list[str] = []
+        try:
+            for entry in versions_dir.iterdir():
+                if not entry.is_dir():
+                    continue
+                v_id = entry.name
+                json_file = entry / f"{v_id}.json"
+                if not json_file.is_file():
+                    continue
+                low_id = v_id.lower()
+                if loader_clean not in low_id:
+                    continue
+                # NeoForge IDs contain the substring "forge" but are not Forge profiles.
+                if loader_clean == "forge" and "neoforge" in low_id:
+                    continue
+                if loader_version and loader_version.lower() not in low_id:
+                    continue
+                try:
+                    data = json.loads(json_file.read_text(encoding="utf-8", errors="ignore"))
+                    inherits = str(data.get("inheritsFrom") or "").strip()
+                    if inherits == mc_version or (not inherits and mc_version in v_id):
+                        candidates.append(v_id)
+                except Exception:
+                    if mc_version in v_id:
+                        candidates.append(v_id)
+        except OSError:
+            return None
+        if not candidates:
+            return None
+        candidates.sort(reverse=True)
+        return candidates[0]
+
+    def is_version_installed_locally(self, mc_version: str, loader: str = "vanilla") -> str | None:
+        """Return installed version ID if Minecraft + optional loader are already present locally."""
+        loader_clean = (loader or "vanilla").strip().lower()
+        base_dir = MINECRAFT_DIR / "versions" / mc_version
+        base_ok = (base_dir / f"{mc_version}.json").is_file() and (base_dir / f"{mc_version}.jar").is_file()
+        if loader_clean == "vanilla":
+            return mc_version if base_ok else None
+        installed_id = self._find_installed_loader_version_id(mc_version, loader_clean)
+        if not installed_id:
+            return None
+        mod_dir = MINECRAFT_DIR / "versions" / installed_id
+        mod_json_ok = (mod_dir / f"{installed_id}.json").is_file()
+        if mod_json_ok and (base_ok or (mod_dir / f"{installed_id}.jar").is_file()):
+            return installed_id
+        return None
+
+    def _make_game_installer(self) -> GameInstaller:
+        return GameInstaller(
+            minecraft_dir=MINECRAFT_DIR,
+            downloads=self.downloads,
+            log_fn=lambda msg, level="info": self._log(msg, level),
+            progress_fn=lambda stg, cur, tot, tid="": self._progress(stg, cur, tot, task_id=tid),
+        )
+
+    def install_vanilla_or_loader(self, mc_version: str, loader: str = "vanilla", force: bool = False) -> str:
+        """Install Minecraft version and optional mod loader using our native multi-mirror 12x parallel GameInstaller."""
+        loader_clean = (loader or "vanilla").strip().lower()
+        if not force:
+            existing_id = self.is_version_installed_locally(mc_version, loader_clean)
+            if existing_id:
+                self._log(f"Minecraft {mc_version} ({loader_clean}) ready locally ({existing_id}) — skipping re-download.")
+                return existing_id
+
+        task_title = f"Minecraft {mc_version}" + (f" ({loader_clean.title()})" if loader_clean != "vanilla" else "")
+        task_id = self.downloads.create_task(task_title, category="game", stage=f"Preparing {task_title}...")
+        installer = self._make_game_installer()
+
+        try:
+            if loader_clean == "vanilla":
+                installed_id = installer.install_vanilla(mc_version, task_id=task_id)
+                self._versions_cache = None
+                self.downloads.complete_task(task_id, stage=f"Minecraft {mc_version} Ready")
+                self._progress(f"Minecraft {mc_version} Ready", 100, 100, task_id=task_id)
+                return installed_id
+
+            v_meta = classify_mc_version(mc_version)
+            if loader_clean not in v_meta["supported_loaders"]:
+                supported_str = ", ".join(l.title() for l in v_meta["supported_loaders"])
+                raise ValueError(
+                    f"{loader_clean.title()} is not supported on Minecraft {mc_version}. Supported loaders: {supported_str}."
+                )
+
+            if loader_clean == "fabric":
+                installed_id = installer.install_fabric(mc_version, task_id=task_id)
+                self._versions_cache = None
+                self.downloads.complete_task(task_id, stage=f"{task_title} Ready")
+                self._progress(f"{task_title} Ready", 100, 100, task_id=task_id)
+                return installed_id
+
+            if loader_clean == "quilt":
+                installed_id = installer.install_quilt(mc_version, task_id=task_id)
+                self._versions_cache = None
+                self.downloads.complete_task(task_id, stage=f"{task_title} Ready")
+                self._progress(f"{task_title} Ready", 100, 100, task_id=task_id)
+                return installed_id
+
+            # Forge & NeoForge: parallel multi-mirror Vanilla base + mirror-protected installer + library verification
+            installer.install_vanilla(mc_version, task_id=task_id)
+            self.downloads.check_cancelled(task_id)
+            mll = _mll()
+            callbacks = self._mll_callbacks(task_id=task_id)
+            mod_loader = mll.mod_loader.get_mod_loader(loader_clean)
+            java_exe, _ = self._java.resolve_java_for_launch(mc_version)
+            self.downloads.check_cancelled(task_id)
+            self.downloads.update_task(
+                task_id,
+                force=True,
+                stage=f"Installing {loader_clean.title()} for {mc_version}...",
+            )
+            self._log(f"Installing {loader_clean.title()} for Minecraft {mc_version}...")
+            mod_loader.install(mc_version, MINECRAFT_DIR, callback=callbacks, java=java_exe)
+            self._versions_cache = None
+            installed_id = self._find_installed_loader_version_id(mc_version, loader_clean)
+            if not installed_id:
+                raise RuntimeError(f"{loader_clean.title()} installer did not produce a profile for Minecraft {mc_version}.")
+            installer.verify_version_json_libraries(installed_id, task_id=task_id)
+            self.downloads.complete_task(task_id, stage=f"{task_title} Ready")
+            self._progress(f"{task_title} Ready", 100, 100, task_id=task_id)
+            return installed_id
+        except DownloadCancelledError:
+            self.downloads.cancel_task(task_id)
+            self._log(f"Download cancelled: {task_title}", "warn")
+            self._emit("progress_cancelled", {"task_id": task_id, "title": task_title})
+            raise
+        except Exception as exc:
+            self.downloads.fail_task(task_id, str(exc))
+            raise
+    def install_mod_file(
+        self,
+        project_id: str,
+        title: str,
+        download_url: str,
+        filename: str,
+        mc_version: str = "",
+        loader: str = "",
+        icon_url: str = "",
+        sha1: str = "",
+        size: int = 0,
+    ) -> dict[str, Any]:
+        """Download an individual mod .jar into the active instance's mods directory."""
+        inst = self.get_active_instance()
+        game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        mods_dir = game_dir / "mods"
+        mods_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = Path(filename or f"{_slugify(title)}.jar").name
+        dest = mods_dir / safe_name
+
+        self._log(f"Downloading mod {title} ({safe_name})...")
+        self._download_file(download_url, dest, f"Installing {title}", sha1, size)
+
+        detected_loader = ""
+        low_loader = (loader or "").lower()
+        for cand in ("neoforge", "fabric", "forge", "quilt"):
+            if cand in low_loader:
+                detected_loader = cand
+                break
+
+        if detected_loader:
+            if inst.get("id") != "vanilla-latest" and inst.get("source") not in ("modrinth", "curseforge"):
+                if inst.get("loader", "vanilla") == "vanilla":
+                    inst["loader"] = detected_loader
+                    inst["source"] = detected_loader
+                    inst["launch_version"] = ""
+                    self._save_instance(inst)
+            elif (self._config.get("last_loader", "vanilla") or "vanilla") == "vanilla":
+                self._config.set("last_loader", detected_loader)
+
+        self._log(f"Installed mod '{title}'", "success")
+        self._progress("Complete", 100, 100)
+        return {
+            "id": project_id,
+            "title": title,
+            "filename": safe_name,
+            "mods_dir": str(mods_dir),
+            "loader": detected_loader or inst.get("loader") or self._config.get("last_loader", "vanilla"),
+            "mc_version": mc_version,
+            "icon_url": icon_url,
+        }
+
+    def install_modrinth_modpack(
+        self,
+        project_id: str,
+        title: str,
+        download_url: str,
+        filename: str,
+        icon_url: str = "",
+    ) -> dict[str, Any]:
+        """Download and install a Modrinth .mrpack into its own isolated instance with true loader detection."""
+        with self._busy_lock:
+            slug = _slugify(f"{title}-{project_id[:6]}-{uuid.uuid4().hex[:8]}")
+            inst_dir = INSTANCES_DIR / slug
+            inst_dir.mkdir(parents=True, exist_ok=False)
+            mrpack_path = CACHE_DIR / (filename or f"{slug}.mrpack")
+
+            self._log(f"Downloading Modrinth pack: {title}...")
+            self._download_file(download_url, mrpack_path, f"Downloading {title}")
+
+            info = _mll().mrpack.get_mrpack_information(mrpack_path)
+            true_loader = _detect_mrpack_loader(mrpack_path)
+            self._log(f"Installing .mrpack ({info.get('name', title)} - MC {info.get('minecraftVersion', '?')} / {true_loader})...")
+            _mll().mrpack.install_mrpack(
+                mrpack_path,
+                MINECRAFT_DIR,
+                modpack_directory=inst_dir,
+                callback=self._mll_callbacks(),
+            )
+            launch_version = _mll().mrpack.get_mrpack_launch_version(mrpack_path)
+            mc_version = info.get("minecraftVersion", "")
+
+            raw_name = (info.get("name") or title or slug).strip()
+            clean_name = re.sub(r"[^A-Za-z0-9 _.-]+", "", raw_name).strip()
+            if len(clean_name) < 3:
+                clean_name = f"Modpack-{project_id[:6]}"
+
+            instance = {
+                "id": f"mr-{slug}",
+                "name": clean_name[:32],
+                "source": "modrinth",
+                "mc_version": mc_version,
+                "loader": true_loader,
+                "launch_version": launch_version,
+                "game_dir": str(inst_dir),
+                "icon_url": icon_url,
+                "created_at": int(time.time()),
+            }
+            self._save_instance(instance)
+            self._log(f"Modrinth modpack '{instance['name']}' ready!", "success")
+            self._progress("Complete", 100, 100)
+            return instance
+
+    def install_curseforge_modpack(
+        self,
+        mod_id: str,
+        title: str,
+        download_url: str,
+        filename: str,
+        icon_url: str = "",
+    ) -> dict[str, Any]:
+        """Download and install a CurseForge modpack zip using parallel mod downloads."""
+        api_key = self._config.get("api_keys.curseforge_api_key", "").strip()
+        if not api_key:
+            raise ValueError("CURSEFORGE_API_KEY_MISSING")
+
+        with self._busy_lock:
+            slug = _slugify(f"{title}-{mod_id}-{uuid.uuid4().hex[:8]}")
+            inst_dir = INSTANCES_DIR / slug
+            mods_dir = inst_dir / "mods"
+            inst_dir.mkdir(parents=True, exist_ok=False)
+            mods_dir.mkdir(parents=True, exist_ok=True)
+            safe_filename = Path(filename).name if filename else f"{slug}.zip"
+            zip_path = CACHE_DIR / (safe_filename or f"{slug}.zip")
+
+            self._log(f"Downloading CurseForge pack: {title}...")
+            self._download_file(download_url, zip_path, f"Downloading {title}")
+
+            extract_tmp = CACHE_DIR / f"extract-{slug}"
+            if extract_tmp.exists():
+                shutil.rmtree(extract_tmp, ignore_errors=True)
+            try:
+                _safe_extract_zip(zip_path, extract_tmp)
+            except Exception:
+                shutil.rmtree(extract_tmp, ignore_errors=True)
+                shutil.rmtree(inst_dir, ignore_errors=True)
+                raise
+
+            manifest_path = extract_tmp / "manifest.json"
+            if not manifest_path.exists():
+                raise RuntimeError("Invalid CurseForge modpack: manifest.json missing.")
+
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            mc_info = manifest.get("minecraft", {})
+            mc_version = mc_info.get("version", "")
+            loaders = mc_info.get("modLoaders", [])
+            primary_loader = next((l for l in loaders if l.get("primary")), loaders[0] if loaders else None)
+
+            loader_name = "vanilla"
+            loader_version = None
+            if primary_loader and primary_loader.get("id"):
+                lid = primary_loader["id"]
+                if "-" in lid:
+                    loader_name, loader_version = lid.split("-", 1)
+                else:
+                    loader_name = lid
+
+            launch_version = self._install_curseforge_loader(mc_version, loader_name, loader_version)
+
+            file_entries = manifest.get("files", [])
+            file_ids = [int(entry["fileID"]) for entry in file_entries if entry.get("fileID")]
+            self._log(f"Resolving {len(file_ids)} mod files via CurseForge API...")
+            files_meta = fetch_curseforge_files_batch(api_key, file_ids)
+
+            workers = max(2, min(16, int(self._config.get("optimization.parallel_downloads", 12))))
+            tasks: list[tuple[str, Path]] = []
+            for fid in file_ids:
+                meta = files_meta.get(fid)
+                if not meta:
+                    continue
+                mod_fname = Path(meta.get("fileName", f"{fid}.jar")).name
+                mod_url = meta.get("downloadUrl", "")
+                if mod_url:
+                    tasks.append((mod_url, mods_dir / mod_fname))
+
+            required_ids = {int(entry["fileID"]) for entry in file_entries if entry.get("fileID") and entry.get("required", True)}
+            resolved_ids = {fid for fid in file_ids if files_meta.get(fid) and files_meta[fid].get("downloadUrl")}
+            missing_required = required_ids - resolved_ids
+            if missing_required:
+                raise RuntimeError("Required CurseForge files could not be resolved: " + ", ".join(map(str, sorted(missing_required))))
+            total_mods = len(tasks)
+            completed = 0
+            skipped = 0
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                future_map = {pool.submit(self._download_file, url, path): path.name for url, path in tasks}
+                for future in as_completed(future_map):
+                    completed += 1
+                    fname = future_map[future]
+                    try:
+                        future.result()
+                    except Exception as exc:
+                        skipped += 1
+                        self._log(f"Skipped mod {fname}: {exc}", "warn")
+                    self._progress(f"Downloading mods ({completed}/{total_mods})...", completed, max(1, total_mods))
+
+            if skipped:
+                raise RuntimeError(f"Modpack download incomplete: {skipped} mod file(s) failed. See Downloads for details.")
+            overrides_name = manifest.get("overrides", "overrides")
+            overrides_dir = (extract_tmp / overrides_name).resolve()
+            if extract_tmp.resolve() not in overrides_dir.parents:
+                raise ValueError("Invalid modpack overrides path.")
+            if overrides_dir.exists():
+                self._log("Applying modpack overrides...")
+                shutil.copytree(overrides_dir, inst_dir, dirs_exist_ok=True)
+
+            shutil.rmtree(extract_tmp, ignore_errors=True)
+
+            raw_name = (manifest.get("name") or title or slug).strip()
+            clean_name = re.sub(r"[^A-Za-z0-9 _.-]+", "", raw_name).strip()
+            if len(clean_name) < 3:
+                clean_name = f"CFPack-{mod_id}"
+
+            instance = {
+                "id": f"cf-{slug}",
+                "name": clean_name[:32],
+                "source": "curseforge",
+                "mc_version": mc_version,
+                "loader": loader_name,
+                "launch_version": launch_version,
+                "game_dir": str(inst_dir),
+                "icon_url": icon_url,
+                "created_at": int(time.time()),
+            }
+            self._save_instance(instance)
+            self._log(
+                f"CurseForge modpack '{instance['name']}' ready! ({total_mods - skipped}/{total_mods} mods)",
+                "success",
+            )
+            self._progress("Complete", 100, 100)
+            return instance
+
+    def _install_curseforge_loader(
+        self, mc_version: str, loader_name: str, loader_version: str | None
+    ) -> str:
+        lname = (loader_name or "vanilla").strip().lower()
+        if lname == "vanilla":
+            return self.install_vanilla_or_loader(mc_version, lname)
+        if lname in ("fabric", "quilt"):
+            if not loader_version:
+                return self.install_vanilla_or_loader(mc_version, lname)
+            task = self.downloads.create_task(f"{lname.title()} {loader_version}", category="game", stage="Installing modpack loader...")
+            try:
+                installer = self._make_game_installer()
+                install = installer.install_fabric if lname == "fabric" else installer.install_quilt
+                installed_id = install(mc_version, task_id=task, loader_version=loader_version)
+                self.downloads.complete_task(task, stage=f"{lname.title()} {loader_version} ready")
+                return installed_id
+            except Exception as exc:
+                self.downloads.fail_task(task, str(exc))
+                raise
+        if lname in ("forge", "neoforge"):
+            self.install_vanilla_or_loader(mc_version, "vanilla")
+            java_exe, _ = self._java.resolve_java_for_launch(mc_version)
+            mod_loader = _mll().mod_loader.get_mod_loader(lname)
+            self._log(f"Installing {lname} ({loader_version or 'latest'}) for MC {mc_version}...")
+            mod_loader.install(mc_version, MINECRAFT_DIR, loader_version=loader_version,
+                               callback=self._mll_callbacks(), java=java_exe)
+            installed_id = self._find_installed_loader_version_id(mc_version, lname, loader_version)
+            if not installed_id:
+                raise RuntimeError(f"{lname.title()} installer did not produce the requested profile ({loader_version or 'latest'}).")
+            return installed_id
+        raise ValueError(f"Unsupported modpack loader: {lname}")
+
+    def _save_instance(self, instance: dict[str, Any]) -> None:
+        instances = [i for i in self.list_instances() if i.get("id") != instance["id"]]
+        instances.insert(0, instance)
+        self._config.set("instances", instances)
+        self._config.set("selected_instance_id", instance["id"])
+
+    def _download_file(self, url: str, dest: Path, stage_label: str = "", sha1: str = "", size: int = 0) -> None:
+        title = stage_label or dest.name
+        task_id = self.downloads.create_task(title, category="content", stage=title)
+        try:
+            res = self.downloads.download_batch_parallel(
+                task_id,
+                [{"url": url, "dest": str(dest), "sha1": sha1, "size": size}],
+                workers=1,
+                stage_prefix=title,
+                on_progress=lambda stg, cur, tot: self._progress(stg, cur, tot, task_id=task_id),
+            )
+            if int(res.get("failed") or 0) > 0 or not dest.is_file():
+                raise RuntimeError(f"Failed to download {dest.name} from all mirrors.")
+            self.downloads.complete_task(task_id, stage=f"{title} Ready")
+        except DownloadCancelledError:
+            self.downloads.cancel_task(task_id)
+            raise
+        except Exception as exc:
+            self.downloads.fail_task(task_id, str(exc))
+            raise
+
+    def build_launch_command(
+        self,
+        mc_version: str = "",
+        loader: str = "vanilla",
+        server_address: str = "",
+    ) -> dict[str, Any]:
+        """Resolve version, Java, credentials, Quick-Join server, and optimized JVM args."""
+        creds = self._auth.get_launch_credentials()
+        inst = self.get_active_instance()
+
+        if inst.get("source") in ("modrinth", "curseforge"):
+            target_mc = inst.get("mc_version") or mc_version
+            target_loader = (inst.get("loader") or loader or "fabric").strip().lower()
+            launch_version = inst.get("launch_version") or target_mc
+            game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        elif inst.get("id") != "vanilla-latest":
+            target_mc = inst.get("mc_version") or mc_version or self._config.get("last_version") or "1.21.4"
+            target_loader = inst.get("loader") or loader or "vanilla"
+            game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+            saved_lv = inst.get("launch_version")
+            if saved_lv and (MINECRAFT_DIR / "versions" / saved_lv / f"{saved_lv}.json").is_file():
+                launch_version = saved_lv
+                try:
+                    self._make_game_installer().verify_version_ready_fast(launch_version)
+                except Exception as exc:
+                    raise RuntimeError(f"Could not verify or repair {launch_version}: {exc}") from exc
+            else:
+                launch_version = self.install_vanilla_or_loader(target_mc, target_loader)
+            inst["launch_version"] = launch_version
+            self._save_instance(inst)
+        else:
+            target_mc = mc_version or self._config.get("last_version") or "1.21.4"
+            target_loader = loader or self._config.get("last_loader", "vanilla")
+            self._config.set("last_version", target_mc)
+            self._config.set("last_loader", target_loader)
+            game_dir = MINECRAFT_DIR
+            launch_version = self.install_vanilla_or_loader(target_mc, target_loader)
+
+        java_exe, java_major = self._java.resolve_java_for_launch(target_mc)
+        ram_mb = int(self._config.get("java.ram_mb", 4096))
+        min_ram_mb = min(ram_mb, int(self._config.get("java.min_ram_mb", 1024)))
+        preset = self._config.get("optimization.jvm_preset", "obsidian_ultra")
+        custom_jvm = self._config.get("java.jvm_args", "")
+        jvm_args = build_optimized_jvm_args(preset, java_major, min_ram_mb, ram_mb, custom_jvm, mc_version=target_mc)
+        # RELEASE POLICY: keep Shift GUI dormant; ignore all legacy activation settings.
+        native_gui = False
+        internal_mod_state = {"active": False, "supported": False}
+
+        if self._config.get("optimization.auto_tune_options", False):
+            apply_safe_game_optimizations(game_dir, extreme=(preset == "extreme_fps"), force_update=False)
+            ensure_high_fps_options(game_dir, low_end=(preset == "extreme_fps"))
+            tune_performance_mod_configs(game_dir, overwrite=True)
+        if self._skins:
+            try:
+                self._skins.sync_offline_resource_pack(game_dir)
+            except Exception as exc:
+                self._log(f"Offline skin resource pack skipped: {exc}", "warn")
+
+        game_cfg = self._config.get("game", {})
+        options = {
+            "username": creds["username"],
+            "uuid": creds["uuid"],
+            "token": creds["token"],
+            **({"userType": "msa"} if creds.get("userType") == "msa" else {}),
+            "executablePath": java_exe,
+            "jvmArguments": jvm_args,
+            "launcherName": "ObsidianClient",
+            "launcherVersion": "2.0.0",
+            "gameDirectory": str(game_dir),
+            "customResolution": True,
+            "resolutionWidth": str(game_cfg.get("width", 1280)),
+            "resolutionHeight": str(game_cfg.get("height", 720)),
+        }
+
+        try:
+            cmd = _mll().command.get_minecraft_command(launch_version, MINECRAFT_DIR, options)
+        except Exception as exc:
+            self._log(f"Launch metadata incomplete ({exc}); repairing {target_mc} ({target_loader})...", "warn")
+            launch_version = self.install_vanilla_or_loader(target_mc, target_loader, force=True)
+            cmd = _mll().command.get_minecraft_command(launch_version, MINECRAFT_DIR, options)
+        if game_cfg.get("fullscreen"):
+            use_borderless = bool(game_cfg.get("borderless_fullscreen", True))
+            fix_fullscreen_fps_cap(game_dir, borderless=use_borderless)
+            if not use_borderless:
+                cmd.append("--fullscreen")
+        else:
+            fix_fullscreen_fps_cap(game_dir, borderless=False)
+
+        join_addr = (server_address or self._config.get("quick_join_server", "") or "").strip()
+        if join_addr:
+            clean_addr = validate_server_address(join_addr)
+            if _supports_quick_play(target_mc):
+                cmd.extend(["--quickPlayMultiplayer", clean_addr])
+            else:
+                host, _, port = clean_addr.partition(":")
+                cmd.extend(["--server", host])
+                if port:
+                    cmd.extend(["--port", port])
+
+        return {
+            "cmd": cmd,
+            "game_dir": game_dir,
+            "launch_version": launch_version,
+            "username": creds["username"],
+            "ram_mb": ram_mb,
+            "java_exe": java_exe,
+            "java_major": java_major,
+            "preset": preset,
+            "server": join_addr,
+            "internal_mod_active": bool(internal_mod_state.get("active")),
+            "native_gui": native_gui,
+        }
+
+    def launch_game(
+        self,
+        mc_version: str = "",
+        loader: str = "vanilla",
+        server_address: str = "",
+        on_start: Callable[[], None] | None = None,
+        on_exit: Callable[[int], None] | None = None,
+    ) -> dict[str, Any]:
+        if not self._launch_lock.acquire(blocking=False):
+            raise RuntimeError("Minecraft is already being prepared.")
+        try:
+            return self._launch_game_unlocked(mc_version, loader, server_address, on_start, on_exit)
+        finally:
+            self._launch_lock.release()
+
+    def _launch_game_unlocked(
+        self,
+        mc_version: str = "",
+        loader: str = "vanilla",
+        server_address: str = "",
+        on_start: Callable[[], None] | None = None,
+        on_exit: Callable[[int], None] | None = None,
+    ) -> dict[str, Any]:
+        """Prepare Minecraft + Java + Optimizations + Auth and launch the game process."""
+        if self._active_process is not None:
+            raise RuntimeError("Minecraft is running or still shutting down.")
+
+        try:
+            if self._config.get("optimization.auto_tune_options", False):
+                self.tune_active_mod_configs(overwrite=False)
+        except Exception:
+            pass
+        plan = self.build_launch_command(mc_version, loader, server_address=server_address)
+        high_prio = self._config.get("optimization.process_priority", "high") == "high"
+
+        final_cmd, launch_env, linux_boosts = build_linux_launch_env_and_cmd(
+            plan["cmd"],
+            use_gamemode=bool(self._config.get("optimization.linux_gamemode", True)),
+            use_mangohud=bool(self._config.get("optimization.linux_mangohud", False)),
+            use_discrete_gpu=bool(self._config.get("optimization.linux_discrete_gpu", True)),
+            display_backend=str(self._config.get("optimization.linux_display_backend", "auto") or "auto"),
+        )
+
+        srv_note = f", Server: {plan['server']}" if plan["server"] else ""
+        linux_note = f", Linux Boost: {'+'.join(linux_boosts)}" if linux_boosts else ""
+        self._log(
+            f"Launching {plan['launch_version']} as {plan['username']} "
+            f"({plan['ram_mb']} MB, Java {plan['java_major']}, Preset: {plan['preset']}{srv_note}{linux_note})"
+        )
+        self._progress("Launching Obsidian Client...", 100, 100)
+
+        popen_kwargs: dict[str, Any] = {
+            "cwd": str(plan["game_dir"]),
+            "env": launch_env,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if is_windows():
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if high_prio:
+                flags |= getattr(subprocess, "HIGH_PRIORITY_CLASS", getattr(subprocess, "ABOVE_NORMAL_PRIORITY_CLASS", 0))
+            popen_kwargs["creationflags"] = flags
+        gc.collect()
+        proc = subprocess.Popen(final_cmd, **popen_kwargs)
+        if not is_windows() and high_prio and hasattr(os, "setpriority") and hasattr(os, "PRIO_PROCESS"):
+            try:
+                os.setpriority(os.PRIO_PROCESS, proc.pid, -5)
+            except OSError:
+                pass
+        self._active_process = proc
+        try:
+            insts = self._config.get("instances", [])
+            sel_id = self._config.get("selected_instance_id")
+            for item in insts:
+                if item.get("id") == sel_id:
+                    item["last_played"] = int(time.time())
+            self._config.set("instances", insts)
+        except Exception:
+            pass
+        self._emit("game_state", {"running": True, "version": plan["launch_version"]})
+        if on_start:
+            try:
+                on_start()
+            except Exception:
+                pass
+
+        launch_started_ts = time.time()
+        launched_inst_id = self._config.get("selected_instance_id")
+
+        def stream_logs() -> None:
+            code = -1
+            recent_lines: deque[str] = deque(maxlen=250)
+            try:
+                if proc.stdout is not None:
+                    for line in proc.stdout:
+                        clean = line.rstrip()
+                        if clean:
+                            safe_line = _sanitize_log_line(clean)
+                            recent_lines.append(safe_line)
+                            self._log(safe_line, "game")
+                code = proc.wait()
+            except Exception as exc:
+                self._log(f"Game stream notice: {exc}", "warn")
+            finally:
+                if self._overlay_process and self._overlay_process.poll() is None:
+                    try:
+                        self._overlay_process.terminate()
+                    except Exception:
+                        pass
+                self._overlay_process = None
+                elapsed = max(0, int(time.time() - launch_started_ts))
+                if elapsed >= 5 and launched_inst_id:
+                    try:
+                        insts = self._config.get("instances", [])
+                        for item in insts:
+                            if item.get("id") == launched_inst_id:
+                                item["playtime_sec"] = int(item.get("playtime_sec") or 0) + elapsed
+                        self._config.set("instances", insts)
+                    except Exception:
+                        pass
+                self._log(f"Minecraft exited with code {code}.", "info" if code == 0 else "warn")
+                self._progress("Ready", 0, 100)
+                self._emit("game_state", {"running": False, "exit_code": code})
+                if code != 0:
+                    diag = analyze_crash_log(list(recent_lines), code)
+                    if diag:
+                        self._emit("crash_diagnosis", diag)
+                if on_exit:
+                    try:
+                        on_exit(code)
+                    except Exception:
+                        pass
+                # Only allow a new launch after all callbacks and cleanup finish.
+                self._active_process = None
+
+        threading.Thread(target=stream_logs, daemon=True).start()
+        return {"pid": proc.pid, "version": plan["launch_version"], "java": plan["java_exe"]}
+
+    def kill_game(self) -> dict[str, Any]:
+        proc = self._active_process
+        if not proc:
+            return {"killed": False, "message": "No running game process."}
+        if proc.poll() is not None:
+            return {"killed": False, "message": "The game has exited and is finishing cleanup."}
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        finally:
+            # The monitor clears the process after streams and overlay have stopped.
+            self._log("Terminated active Minecraft process.", "warn")
+            self._progress("Ready", 0, 100)
+            self._emit("game_state", {"running": False})
+        return {"killed": True}
+
+    def tune_active_mod_configs(self, overwrite: bool = False) -> dict[str, Any]:
+        inst = self.get_active_instance()
+        game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        return tune_performance_mod_configs(game_dir, overwrite=overwrite)
+
+    def optimize_game_options_now(self, extreme: bool = False) -> dict[str, Any]:
+        """Force-apply safe FPS-boosting options.txt settings for the active instance (with .bak backup)."""
+        inst = self.get_active_instance()
+        game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        res = apply_safe_game_optimizations(game_dir, extreme=extreme, force_update=True)
+        self._log(
+            f"Applied {'Extreme' if extreme else 'Pro'} FPS options to {game_dir / 'options.txt'} (backup saved).",
+            "success",
+        )
+        return res
+
+    def optimize_launcher_cache(self) -> dict[str, Any]:
+        """Remove temporary modpack/extract archives from cache to free disk space and keep client snappy."""
+        keep_names = ["mojang_manifest_v2.json", "adoptium_releases.json", "shaders"]
+        rust_res = rust_clean_cache(CACHE_DIR, keep=keep_names) if CACHE_DIR.exists() else None
+        if rust_res is not None:
+            removed = int(rust_res.get("removed", 0))
+            freed_mb = float(rust_res.get("freed_mb", 0.0))
+            gc.collect()
+            self._log(f"Obsidian Turbo Clean (Rust): removed {removed} temp items, freed {freed_mb} MB.", "success")
+            return {"removed": removed, "removed_files": removed, "freed_mb": freed_mb}
+
+        freed_bytes = 0
+        removed = 0
+        if CACHE_DIR.exists():
+            for item in CACHE_DIR.iterdir():
+                if item.name in ("mojang_manifest_v2.json", "adoptium_releases.json", "shaders"):
+                    continue
+                try:
+                    if item.is_dir():
+                        size = sum(f.stat().st_size for f in item.rglob("*") if f.is_file())
+                        shutil.rmtree(item, ignore_errors=True)
+                    else:
+                        size = item.stat().st_size
+                        item.unlink(missing_ok=True)
+                    freed_bytes += size
+                    removed += 1
+                except OSError:
+                    pass
+        freed_mb = round(freed_bytes / (1024 * 1024), 2)
+        gc.collect()
+        self._log(f"Obsidian Turbo Clean: removed {removed} temp items, freed {freed_mb} MB.", "success")
+        return {"removed": removed, "removed_files": removed, "freed_mb": freed_mb}
+
+    def ping_saved_servers(self) -> dict[str, dict[str, Any]]:
+        """Concurrently measure TCP latency to all saved Quick-Join servers (Rust-first)."""
+        servers = self._config.get("servers", [])
+        addrs = [str(s.get("address", "")).strip() for s in servers if s.get("address")]
+        if not addrs:
+            return {}
+        rust_res = rust_ping_servers(addrs, timeout=2.0)
+        if rust_res is not None:
+            return rust_res
+        return ping_servers_batch(addrs, timeout=2.0)
+
+    def restore_options_backup(self) -> dict[str, Any]:
+        """Restore original pre-Obsidian options.txt and mod configs for the active profile."""
+        return restore_options_backup(self._active_game_dir())
+
+    def backup_active_instance(self) -> dict[str, Any]:
+        """Back up profile data, worlds and packs after the game has stopped."""
+        process = getattr(self, "_active_process", None)
+        if process is not None and process.poll() is None:
+            raise RuntimeError("Close Minecraft before backing up the profile so world data is consistent.")
+        inst = self.get_active_instance()
+        game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        backups_dir = CACHE_DIR.parent / "backups"
+        backups_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        slug = _slugify(inst.get("name", "profile"))
+        out_zip = backups_dir / f"{slug}-backup-{stamp}-{uuid.uuid4().hex[:8]}.zip"
+        tmp_path = None
+        files_added = 0
+        try:
+            with tempfile.NamedTemporaryFile(dir=backups_dir, prefix=".obsidian-backup-", suffix=".part", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                for single in ("options.txt", "servers.dat"):
+                    fp = game_dir / single
+                    if fp.is_file() and not fp.is_symlink():
+                        zf.write(fp, single)
+                        files_added += 1
+                for sub in ("mods", "config", "saves", "resourcepacks", "shaderpacks", "screenshots"):
+                    folder = game_dir / sub
+                    if folder.is_dir() and not folder.is_symlink():
+                        for item in folder.rglob("*"):
+                            if item.is_file() and not item.is_symlink():
+                                zf.write(item, item.relative_to(game_dir).as_posix())
+                                files_added += 1
+            os.replace(tmp_path, out_zip)
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+        size_kb = round(out_zip.stat().st_size / 1024, 1)
+        self._log(f"Profile backup saved: {out_zip.name} ({files_added} files)", "success")
+        return {"path": str(out_zip), "filename": out_zip.name, "files": files_added, "size_kb": size_kb}
+
+    # ------------------------------------------------------------------
+    # Zero-File-Manager Content Suite: Mods Import, Resource Packs,
+    # Shaders, Worlds (Backup / Duplicate / Delete / Import), Screenshots
+    # ------------------------------------------------------------------
+    def get_shift_gui_config(self) -> dict[str, Any]:
+        return get_shift_gui_config(self._active_game_dir())
+
+    def save_shift_gui_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        return save_shift_gui_config(self._active_game_dir(), cfg)
+
+    def get_internal_mod_status(self) -> dict[str, Any]:
+        """Return internal ObsidianClient core mod support, integrity, and live telemetry."""
+        mc_ver = str(self._config.get("game.version", "1.21.4") or "1.21.4")
+        loader = str(self._config.get("game.loader", "fabric") or "fabric")
+        gdir = self._active_game_dir()
+        supported = supports_obsidian_internal_mod(mc_ver, loader)
+        mod_file = gdir / "mods" / INTERNAL_MOD_FILENAME
+        return {
+            "supported": supported,
+            "installed": mod_file.is_file(),
+            "mc_version": mc_ver,
+            "loader": loader,
+            "telemetry": read_obsidian_telemetry(gdir),
+        }
+
+    def _active_game_dir(self) -> Path:
+        inst = self.get_active_instance()
+        gdir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        gdir.mkdir(parents=True, exist_ok=True)
+        return gdir
+
+    def import_mod_file(self, src_path: str) -> list[dict[str, Any]]:
+        src = Path(src_path)
+        if not src.exists() or not src.is_file():
+            raise FileNotFoundError("Selected mod file does not exist.")
+        if src.suffix.lower() != ".jar":
+            raise ValueError("Only .jar Minecraft mod files can be imported.")
+        mods_dir = self._active_game_dir() / "mods"
+        mods_dir.mkdir(parents=True, exist_ok=True)
+        if not zipfile.is_zipfile(src):
+            raise ValueError("The selected file is not a valid JAR archive.")
+        dest = mods_dir / src.name
+        if dest.exists():
+            raise FileExistsError(f"A mod named {src.name} already exists in this profile.")
+        shutil.copy2(src, dest)
+        return self.list_instance_mods()
+
+    def _list_pack_folder(self, subdir: str) -> list[dict[str, Any]]:
+        folder = self._active_game_dir() / subdir
+        folder.mkdir(parents=True, exist_ok=True)
+        rust_items = rust_scan_packs(folder)
+        if rust_items is not None:
+            return rust_items
+        items: list[dict[str, Any]] = []
+        for entry in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
+            if entry.name.startswith("."):
+                continue
+            if entry.is_file() and entry.suffix.lower() in (".zip", ".disabled"):
+                size_kb = max(1, round(entry.stat().st_size / 1024, 1))
+                enabled = not entry.name.endswith(".disabled")
+                items.append({
+                    "name": entry.name.removesuffix(".disabled").removesuffix(".zip"),
+                    "filename": entry.name,
+                    "kind": "zip",
+                    "size_kb": size_kb,
+                    "enabled": enabled,
+                })
+            elif entry.is_dir():
+                total = sum(f.stat().st_size for f in entry.rglob("*") if f.is_file())
+                items.append({
+                    "name": entry.name,
+                    "filename": entry.name,
+                    "kind": "folder",
+                    "size_kb": max(1, round(total / 1024, 1)),
+                    "enabled": True,
+                })
+        return items
+
+    def list_resource_packs(self) -> list[dict[str, Any]]:
+        return self._list_pack_folder("resourcepacks")
+
+    def import_resource_pack(self, src_path: str) -> list[dict[str, Any]]:
+        src = Path(src_path)
+        if not src.exists() or not src.is_file() or src.suffix.lower() != ".zip":
+            raise ValueError("Please choose a valid .zip Resource Pack.")
+        target = self._active_game_dir() / "resourcepacks"
+        target.mkdir(parents=True, exist_ok=True)
+        if not zipfile.is_zipfile(src):
+            raise ValueError("The selected resource pack is not a valid ZIP archive.")
+        if (target / src.name).exists():
+            raise FileExistsError(f"A resource pack named {src.name} already exists.")
+        shutil.copy2(src, target / src.name)
+        return self.list_resource_packs()
+
+    def delete_resource_pack(self, filename: str) -> list[dict[str, Any]]:
+        target = (self._active_game_dir() / "resourcepacks" / Path(filename).name).resolve()
+        root = (self._active_game_dir() / "resourcepacks").resolve()
+        if root in target.parents and target.exists():
+            if target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+            else:
+                target.unlink(missing_ok=True)
+        return self.list_resource_packs()
+
+    def list_shader_packs(self) -> list[dict[str, Any]]:
+        return self._list_pack_folder("shaderpacks")
+
+    def import_shader_pack(self, src_path: str) -> list[dict[str, Any]]:
+        src = Path(src_path)
+        if not src.exists() or not src.is_file() or src.suffix.lower() != ".zip":
+            raise ValueError("Please choose a valid .zip Shader Pack.")
+        target = self._active_game_dir() / "shaderpacks"
+        target.mkdir(parents=True, exist_ok=True)
+        if not zipfile.is_zipfile(src):
+            raise ValueError("The selected shader pack is not a valid ZIP archive.")
+        if (target / src.name).exists():
+            raise FileExistsError(f"A shader pack named {src.name} already exists.")
+        shutil.copy2(src, target / src.name)
+        return self.list_shader_packs()
+
+    def delete_shader_pack(self, filename: str) -> list[dict[str, Any]]:
+        target = (self._active_game_dir() / "shaderpacks" / Path(filename).name).resolve()
+        root = (self._active_game_dir() / "shaderpacks").resolve()
+        if root in target.parents and target.exists():
+            if target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+            else:
+                target.unlink(missing_ok=True)
+        return self.list_shader_packs()
+
+    def list_worlds(self) -> list[dict[str, Any]]:
+        import base64
+        saves_dir = self._active_game_dir() / "saves"
+        saves_dir.mkdir(parents=True, exist_ok=True)
+        rust_worlds = rust_scan_worlds(saves_dir)
+        if rust_worlds is not None:
+            return [
+                {
+                    "name": str(w.get("name") or ""),
+                    "size_mb": float(w.get("size_mb") or 0.0),
+                    "modified": time.strftime("%Y-%m-%d %H:%M", time.localtime(int(w.get("mtime") or 0))),
+                    "icon_uri": str(w.get("icon_uri") or ""),
+                }
+                for w in rust_worlds
+            ]
+        worlds: list[dict[str, Any]] = []
+        for entry in sorted(saves_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            if not entry.is_dir():
+                continue
+            total_bytes = sum(f.stat().st_size for f in entry.rglob("*") if f.is_file())
+            icon_uri = ""
+            icon_file = entry / "icon.png"
+            if icon_file.exists() and icon_file.is_file():
+                try:
+                    icon_uri = "data:image/png;base64," + base64.b64encode(icon_file.read_bytes()).decode("ascii")
+                except OSError:
+                    icon_uri = ""
+            mtime = time.strftime("%Y-%m-%d %H:%M", time.localtime(entry.stat().st_mtime))
+            worlds.append({
+                "name": entry.name,
+                "size_mb": round(total_bytes / (1024 * 1024), 2),
+                "modified": mtime,
+                "icon_uri": icon_uri,
+            })
+        return worlds
+
+    def backup_world(self, world_name: str) -> dict[str, Any]:
+        saves_dir = (self._active_game_dir() / "saves").resolve()
+        target = (saves_dir / Path(world_name).name).resolve()
+        if saves_dir not in target.parents or not target.is_dir():
+            raise FileNotFoundError("World folder not found.")
+        backups_dir = MINECRAFT_DIR.parent / "backups" / "worlds"
+        backups_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        out_zip = backups_dir / f"{target.name}-{stamp}-{uuid.uuid4().hex[:8]}.zip"
+        rust_res = rust_archive_dir(target, out_zip, prefix=target.name)
+        if rust_res is not None and out_zip.is_file():
+            files = int(rust_res.get("files") or 0)
+        else:
+            files = 0
+            with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for f in target.rglob("*"):
+                    if f.is_file():
+                        zf.write(f, f"{target.name}/{f.relative_to(target).as_posix()}")
+                        files += 1
+        return {
+            "filename": out_zip.name,
+            "path": str(out_zip),
+            "files": files,
+            "size_kb": max(1, round(out_zip.stat().st_size / 1024, 1)),
+        }
+
+    def duplicate_world(self, world_name: str) -> list[dict[str, Any]]:
+        saves_dir = (self._active_game_dir() / "saves").resolve()
+        src = (saves_dir / Path(world_name).name).resolve()
+        if saves_dir not in src.parents or not src.is_dir():
+            raise FileNotFoundError("World folder not found.")
+        idx = 1
+        dst = saves_dir / f"{src.name}_Copy"
+        while dst.exists():
+            idx += 1
+            dst = saves_dir / f"{src.name}_Copy{idx}"
+        shutil.copytree(src, dst)
+        return self.list_worlds()
+
+    def delete_world(self, world_name: str) -> list[dict[str, Any]]:
+        saves_dir = (self._active_game_dir() / "saves").resolve()
+        target = (saves_dir / Path(world_name).name).resolve()
+        if saves_dir in target.parents and target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+        return self.list_worlds()
+
+    def import_world_zip(self, zip_path: str) -> list[dict[str, Any]]:
+        src = Path(zip_path)
+        if not src.exists() or not src.is_file() or src.suffix.lower() != ".zip":
+            raise ValueError("Please choose a valid .zip Minecraft World.")
+        saves_dir = self._active_game_dir() / "saves"
+        saves_dir.mkdir(parents=True, exist_ok=True)
+        dest_name = src.stem
+        dest_dir = saves_dir / dest_name
+        idx = 1
+        while dest_dir.exists():
+            idx += 1
+            dest_dir = saves_dir / f"{dest_name}_{idx}"
+        # Extract into a disposable sibling directory; a failed import must not
+        # appear as a usable world or alter an existing world.
+        with tempfile.TemporaryDirectory(prefix=".obsidian-world-", dir=saves_dir) as staging:
+            stage = Path(staging) / "world"
+            stage.mkdir()
+            with zipfile.ZipFile(src, "r") as zf:
+                for member in zf.infolist():
+                    name = member.filename.replace("\\", "/")
+                    parts = PurePosixPath(name).parts
+                    if not parts or name.startswith("/") or ".." in parts or ":" in parts[0]:
+                        raise ValueError(f"Unsafe world archive path: {member.filename}")
+                    if stat.S_ISLNK(member.external_attr >> 16):
+                        raise ValueError(f"World archive contains a symbolic link: {member.filename}")
+                    out = (stage / Path(*parts)).resolve()
+                    if not out.is_relative_to(stage.resolve()):
+                        raise ValueError(f"Unsafe world archive path: {member.filename}")
+                    if member.is_dir():
+                        out.mkdir(parents=True, exist_ok=True)
+                    else:
+                        out.parent.mkdir(parents=True, exist_ok=True)
+                        with zf.open(member) as mf, out.open("wb") as of:
+                            shutil.copyfileobj(mf, of, length=1024 * 1024)
+            children = [c for c in stage.iterdir() if c.name not in ("__MACOSX", ".DS_Store")]
+            world_root = stage
+            if len(children) == 1 and children[0].is_dir() and (children[0] / "level.dat").is_file():
+                world_root = children[0]
+            if not (world_root / "level.dat").is_file():
+                raise ValueError("World archive does not contain a Minecraft level.dat file.")
+            # Rename on the same filesystem after extraction and validation.
+            if dest_dir.exists():
+                raise FileExistsError(f"World folder already exists: {dest_dir.name}")
+            world_root.rename(dest_dir)
+        return self.list_worlds()
+
+    def list_screenshots(self, limit: int = 24) -> list[dict[str, Any]]:
+        import base64
+        shots_dir = self._active_game_dir() / "screenshots"
+        shots_dir.mkdir(parents=True, exist_ok=True)
+        items: list[dict[str, Any]] = []
+        rust_shots = rust_scan_screenshots(shots_dir, limit=limit)
+        if rust_shots is not None:
+            for meta in rust_shots[:limit]:
+                f = shots_dir / str(meta.get("filename", ""))
+                if not f.is_file():
+                    continue
+                try:
+                    raw = f.read_bytes()
+                    if len(raw) > 4 * 1024 * 1024:
+                        continue
+                    mime = "image/png" if f.suffix.lower() == ".png" else "image/jpeg"
+                    items.append({
+                        "filename": f.name,
+                        "size_kb": meta.get("size_kb", max(1, round(len(raw) / 1024, 1))),
+                        "width": meta.get("width", 0),
+                        "height": meta.get("height", 0),
+                        "date": time.strftime("%Y-%m-%d %H:%M", time.localtime(f.stat().st_mtime)),
+                        "data_uri": f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"),
+                    })
+                except OSError:
+                    continue
+            return items
+
+        files = sorted(
+            [f for f in shots_dir.iterdir() if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg")],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for f in files[:limit]:
+            try:
+                raw = f.read_bytes()
+                if len(raw) > 4 * 1024 * 1024:
+                    continue
+                mime = "image/png" if f.suffix.lower() == ".png" else "image/jpeg"
+                items.append({
+                    "filename": f.name,
+                    "size_kb": max(1, round(len(raw) / 1024, 1)),
+                    "date": time.strftime("%Y-%m-%d %H:%M", time.localtime(f.stat().st_mtime)),
+                    "data_uri": f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"),
+                })
+            except OSError:
+                continue
+        return items
+
+    def delete_screenshot(self, filename: str) -> list[dict[str, Any]]:
+        root = (self._active_game_dir() / "screenshots").resolve()
+        target = (root / Path(filename).name).resolve()
+        if root in target.parents and target.is_file():
+            target.unlink(missing_ok=True)
+        return self.list_screenshots()
+
+    def install_desktop_shortcut(self) -> dict[str, Any]:
+        """Install Obsidian Client into the Linux Application Menu with zero terminal needed."""
+        if not is_linux():
+            return {"ok": False, "message": "Desktop menu shortcut installer is for Linux."}
+        project_root = Path(__file__).resolve().parent.parent
+        apps_dir = Path.home() / ".local" / "share" / "applications"
+        apps_dir.mkdir(parents=True, exist_ok=True)
+        desktop_file = apps_dir / "obsidian-client.desktop"
+        exec_cmd = f'"{project_root / "run_linux.sh"}"'
+        icon_path = project_root / "ui" / "icons" / "obsidian-256.png"
+        desktop_file.write_text(
+            f"""[Desktop Entry]
+Type=Application
+Name=Obsidian Client
+Comment=Next-Gen Minecraft Java Client (Black Diamond Edition)
+Exec={exec_cmd}
+Icon={icon_path}
+Categories=Game;
+Terminal=false
+StartupWMClass=Obsidian Client
+""",
+            encoding="utf-8",
+        )
+        desktop_file.chmod(0o755)
+        return {"ok": True, "path": str(desktop_file), "message": "Added Obsidian Client to your Linux Applications Menu!"}
+
+    def install_pack_from_url(self, kind: str, title: str, download_url: str, filename: str) -> dict[str, Any]:
+        sub = "resourcepacks" if kind == "resourcepack" else "shaderpacks"
+        target_dir = self._active_game_dir() / sub
+        target_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = Path(filename or f"{_slugify(title)}.zip").name
+        dest = target_dir / safe_name
+        self._emit("progress", {"stage": f"Downloading {title}...", "percent": 35})
+        self._download_file(download_url, dest)
+        self._emit("progress", {"stage": f"Installed {title}", "percent": 100})
+        return {"kind": kind, "title": title, "filename": dest.name, "path": str(dest)}
+
+    def export_profile_archive(self, instance_id: str | None = None) -> dict[str, Any]:
+        """Export a portable .obsprofile.zip containing profile metadata, mods, configs, packs & options.txt."""
+        instances = self.list_instances()
+        target_id = instance_id or self._config.get("selected_instance_id")
+        inst = next((i for i in instances if i.get("id") == target_id), None) or self.get_active_instance()
+        gdir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        out_dir = MINECRAFT_DIR.parent / "backups" / "profiles"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        slug = _slugify(inst.get("name") or inst.get("id") or "profile")
+        out_zip = out_dir / f"{slug}-{stamp}-{uuid.uuid4().hex[:8]}.obsprofile.zip"
+        meta = {
+            "format": "obsidian-profile-v1",
+            "name": inst.get("name", "Imported Profile"),
+            "mc_version": inst.get("mc_version") or self._config.get("last_version", "1.21.4"),
+            "loader": inst.get("loader") or self._config.get("last_loader", "vanilla"),
+            "exported_at": int(time.time()),
+        }
+        files = 0
+        with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("obsidian_profile.json", json.dumps(meta, indent=2))
+            for sub in ("mods", "config", "resourcepacks", "shaderpacks"):
+                sub_dir = gdir / sub
+                if sub_dir.is_dir():
+                    for f in sub_dir.rglob("*"):
+                        if f.is_file():
+                            zf.write(f, f"{sub}/{f.relative_to(sub_dir).as_posix()}")
+                            files += 1
+            opts_file = gdir / "options.txt"
+            if opts_file.is_file():
+                zf.write(opts_file, "options.txt")
+                files += 1
+        self._log(f"Exported profile '{meta['name']}' ({files} files) -> {out_zip.name}", "success")
+        return {
+            "filename": out_zip.name,
+            "path": str(out_zip),
+            "files": files,
+            "size_kb": max(1, round(out_zip.stat().st_size / 1024, 1)),
+        }
+
+    def import_profile_archive(self, zip_path: str) -> dict[str, Any]:
+        """Import a portable .obsprofile.zip into a new isolated Obsidian Client profile."""
+        src = Path(zip_path)
+        if not src.exists() or not src.is_file() or not zipfile.is_zipfile(src):
+            raise ValueError("Please choose a valid .zip / .obsprofile.zip archive.")
+        with zipfile.ZipFile(src, "r") as zf:
+            meta: dict[str, Any] = {}
+            if "obsidian_profile.json" in zf.namelist():
+                meta_entry = zf.getinfo("obsidian_profile.json")
+                if meta_entry.file_size > 1024 * 1024:
+                    raise ValueError("Profile metadata is too large.")
+                try:
+                    meta = json.loads(zf.read(meta_entry).decode("utf-8"))
+                except (ValueError, UnicodeError) as exc:
+                    raise ValueError("Invalid profile metadata.") from exc
+                if not isinstance(meta, dict):
+                    raise ValueError("Invalid profile metadata.")
+            raw_name = str(meta.get("name") or src.stem.replace(".obsprofile", "")).strip()
+            clean_name = re.sub(r"[^A-Za-z0-9 _.-]+", "", raw_name).strip()
+            if len(clean_name) < 3:
+                clean_name = f"Imported-{int(time.time()) % 10000}"
+            mc_version = str(meta.get("mc_version") or self._config.get("last_version") or "1.21.4").strip()
+            loader = str(meta.get("loader") or "vanilla").strip().lower()
+            if loader not in ("vanilla", "fabric", "forge", "neoforge", "quilt"):
+                raise ValueError(f"Unsupported profile loader: {loader}")
+            slug = _slugify(f"{clean_name}-{uuid.uuid4().hex[:8]}")
+            INSTANCES_DIR.mkdir(parents=True, exist_ok=True)
+            inst_dir = INSTANCES_DIR / slug
+            allowed_roots = {"mods", "config", "resourcepacks", "shaderpacks", "options.txt"}
+            extracted = 0
+            with tempfile.TemporaryDirectory(prefix=".obsidian-profile-", dir=INSTANCES_DIR) as temp:
+                stage = Path(temp) / "profile"
+                stage.mkdir()
+                for member in zf.infolist():
+                    name = member.filename.replace("\\", "/")
+                    parts = PurePosixPath(name).parts
+                    if not parts or name.startswith("/") or ".." in parts or ":" in parts[0]:
+                        raise ValueError(f"Unsafe profile archive path: {member.filename}")
+                    if stat.S_ISLNK(member.external_attr >> 16):
+                        raise ValueError(f"Profile archive contains a symbolic link: {member.filename}")
+                    if member.is_dir() or parts[0] not in allowed_roots:
+                        continue
+                    if parts[0] == "options.txt" and len(parts) != 1:
+                        raise ValueError("Invalid profile options path.")
+                    dest = (stage / Path(*parts)).resolve()
+                    if not dest.is_relative_to(stage.resolve()):
+                        raise ValueError(f"Unsafe profile archive path: {member.filename}")
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(member) as source, dest.open("wb") as target:
+                        shutil.copyfileobj(source, target, length=1024 * 1024)
+                    extracted += 1
+                if inst_dir.exists():
+                    raise FileExistsError(f"Profile destination already exists: {inst_dir.name}")
+                stage.rename(inst_dir)
+        inst = {
+            "id": f"imp-{slug}",
+            "name": clean_name[:32],
+            "source": loader,
+            "mc_version": mc_version,
+            "loader": loader,
+            "launch_version": "",
+            "game_dir": str(inst_dir),
+            "icon_url": "",
+            "created_at": int(time.time()),
+            "playtime_sec": 0,
+        }
+        self._save_instance(inst)
+        self._log(f"Imported profile '{inst['name']}' ({extracted} files)!", "success")
+        return {"instance": inst, "extracted_files": extracted}
+
+    def quick_install_modrinth_project(
+        self,
+        project_id: str,
+        title: str,
+        project_type: str = "mod",
+        mc_version: str = "",
+        loader: str = "",
+        icon_url: str = "",
+    ) -> dict[str, Any]:
+        """1-Click install compatible Modrinth mod/pack/shader + auto-install required dependencies."""
+        inst = self.get_active_instance()
+        target_mc = (mc_version or inst.get("mc_version") or self._config.get("last_version") or "1.21.4").strip()
+        target_loader = (loader or inst.get("loader") or self._config.get("last_loader") or "fabric").strip().lower()
+        if target_loader in ("", "all", "vanilla") and project_type == "mod":
+            target_loader = "fabric"
+        mr_key = self._config.get("api_keys.modrinth_api_key", "")
+
+        info = resolve_modrinth_latest_file(
+            project_id,
+            target_mc,
+            "" if project_type in ("resourcepack", "shader") else target_loader,
+            api_key=mr_key,
+        )
+        if not info:
+            raise ValueError(f"No compatible file found for {title} on MC {target_mc} ({target_loader}).")
+
+        ptype = (project_type or "mod").lower()
+        if ptype in ("resourcepack", "shader"):
+            res = self.install_pack_from_url(ptype, title, info["download_url"], info["filename"])
+            return {"kind": ptype, "title": title, "filename": res["filename"], "deps_installed": []}
+
+        if ptype == "modpack" or info["filename"].lower().endswith(".mrpack"):
+            inst_res = self.install_modrinth_modpack(project_id, title, info["download_url"], info["filename"], icon_url=icon_url)
+            return {"kind": "modpack", "title": title, "instance": inst_res, "deps_installed": []}
+
+        main_res = self.install_mod_file(
+            project_id, title, info["download_url"], info["filename"],
+            mc_version=target_mc, loader=target_loader, icon_url=icon_url,
+            sha1=str(info.get("sha1") or ""), size=int(info.get("size") or 0),
+        )
+        mods_dir = Path(inst.get("game_dir") or MINECRAFT_DIR) / "mods"
+        self._record_mod_provenance(
+            mods_dir,
+            Path(info["filename"]).name,
+            source="modhub",
+            project_id=str(info.get("project_id") or project_id),
+            slug=str(info.get("slug") or ""),
+            version_id=str(info.get("version_id") or ""),
+            version_number=str(info.get("version_number") or ""),
+        )
+
+        # Auto-install required Modrinth dependencies (e.g. Fabric API, Cloth Config, Architectury)
+        deps_installed: list[str] = []
+        deps_failed: list[str] = []
+        raw_deps = [d for d in (info.get("dependencies") or []) if d.get("dependency_type") == "required"]
+        for dep in raw_deps:
+            dep_pid = str(dep.get("project_id") or "")
+            dep_version = str(dep.get("version_id") or "")
+            dep_label = dep_pid or (f"version:{dep_version}" if dep_version else "unknown")
+            try:
+                if dep_version:
+                    dep_info = resolve_modrinth_version_file(dep_version, target_mc, target_loader, api_key=mr_key)
+                elif dep_pid:
+                    dep_info = resolve_modrinth_latest_file(dep_pid, target_mc, target_loader, api_key=mr_key)
+                else:
+                    dep_info = None
+                if dep_info:
+                    self.install_mod_file(
+                        dep_pid or str(dep_info.get("project_id") or dep_version), dep_info["filename"],
+                        dep_info["download_url"], dep_info["filename"], mc_version=target_mc, loader=target_loader,
+                        sha1=str(dep_info.get("sha1") or ""), size=int(dep_info.get("size") or 0),
+                    )
+                    deps_installed.append(dep_info["filename"])
+                else:
+                    deps_failed.append(dep_label)
+            except Exception as exc:
+                deps_failed.append(dep_label)
+                self._log(f"Required dependency {dep_label} could not be installed: {exc}", "warn")
+        if deps_installed:
+            self._log(f"Auto-installed {len(deps_installed)} required dependency mod(s) for {title}.", "success")
+        return {"kind": "mod", "title": title, "mod": main_res, "deps_installed": deps_installed, "deps_failed": deps_failed}
