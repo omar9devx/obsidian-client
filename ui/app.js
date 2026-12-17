@@ -1,14 +1,14 @@
 /* ==========================================================================
-   Obsidian Client v2.2 — Frontend Controller
+   Obsidian Client v2.3 — Frontend Controller
    ========================================================================== */
 
 const state = {
   appName: "Obsidian Client",
-  appVersion: "2.2.0",
+  appVersion: "2.3.0",
   instancesMeta: [],
   consoleAutoScroll: true,
   pwStep: 1,
-  pwLoader: "vanilla",
+  pwLoader: "fabric",
   homeSkinYaw: -0.35,
   studioSkinYaw: -0.35,
   editProfileId: null,
@@ -210,9 +210,11 @@ function appendConsole(message, level = "info") {
   if (state.consoleLogs.length > 500) {
     state.consoleLogs.shift();
   }
-  _consoleQueue.push(entry);
-  if (!_consoleRafId) {
-    _consoleRafId = requestAnimationFrame(_flushConsoleQueue);
+  if (state.currentTab === "console") {
+    _consoleQueue.push(entry);
+    if (!_consoleRafId) {
+      _consoleRafId = requestAnimationFrame(_flushConsoleQueue);
+    }
   }
 }
 
@@ -300,7 +302,7 @@ function applyThemeAndI18n() {
   if ($("btn-quick-lang")) $("btn-quick-lang").textContent = lang === "ar" ? "AR" : "EN";
   if ($("btn-quick-theme")) $("btn-quick-theme").textContent = theme === "dark" ? "☀" : "☾";
   updateHeaderTitle();
-  if (state.partnerServers.length) renderPartnerServers();
+  renderPartnerServers();
   if (state.featuredServers.length) renderFeaturedServers();
 }
 
@@ -330,6 +332,7 @@ function updateHeaderTitle() {
     play: "nav_play",
     servers: "nav_servers",
     boost: "nav_boost",
+    mods: "nav_mods",
     modpacks: "nav_modpacks",
     content: "nav_content",
     skins: "nav_skins",
@@ -345,8 +348,9 @@ function updateHeaderTitle() {
 
 function switchTab(tabId) {
   state.currentTab = tabId;
+  const panelId = tabId === "mods" ? "tab-modpacks" : `tab-${tabId}`;
   document.querySelectorAll(".tab-panel").forEach((p) => {
-    p.classList.toggle("active", p.id === `tab-${tabId}`);
+    p.classList.toggle("active", p.id === panelId);
   });
   document.querySelectorAll("#nav-list .rail-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tabId);
@@ -377,8 +381,19 @@ function switchTab(tabId) {
     if (api()?.get_downloads_state) api().get_downloads_state().then((st) => { if (st) { state.downloadsState = st; renderDownloadsTab(); } }).catch(() => {});
   } else if (tabId === "versions" && state.versions.length === 0) {
     loadVersions(false);
-  } else if (tabId === "modpacks") {
-    refreshInstanceMods().then(() => { if (state.modpacks.length === 0) searchModpacks(false); else renderModpacksGrid(); });
+  } else if (tabId === "mods" || tabId === "modpacks") {
+    const desiredType = tabId === "mods" ? "mod" : "modpack";
+    const typeSel = $("modpack-type-filter");
+    const typeChanged = typeSel && typeSel.value !== desiredType;
+    if (typeSel) typeSel.value = desiredType;
+    document.querySelectorAll("#modhub-quick-pills .pill").forEach((pill) => {
+      const isMatch = pill.dataset.qtype === desiredType && (pill.dataset.qcat || "all") === "all";
+      pill.classList.toggle("active", isMatch);
+    });
+    refreshInstanceMods().then(() => {
+      if (typeChanged || state.modpacks.length === 0) searchModpacks(false);
+      else renderModpacksGrid();
+    });
   } else if (tabId === "java" && state.javaCatalog.length === 0) {
     loadJavaCatalog(false);
   } else if (tabId === "content") {
@@ -410,7 +425,7 @@ window.switchTab = switchTab;
 function getActiveInstance() {
   const list = state.config?.instances || [];
   const activeId = state.config?.selected_instance_id;
-  return list.find((i) => i.id === activeId) || list[0] || { id: "vanilla-latest", name: "Obsidian Default", mc_version: "1.21.4", loader: "vanilla", source: "vanilla" };
+  return list.find((i) => i.id === activeId) || list[0] || { id: "vanilla-latest", name: "Obsidian Default", mc_version: "1.21.4", loader: "fabric", source: "fabric" };
 }
 
 function renderPlayTab() {
@@ -431,9 +446,29 @@ function renderPlayTab() {
   const presetLabel = String(state.config?.optimization?.jvm_preset || "obsidian_ultra").replace(/_/g, " ").toUpperCase();
   const ramGb = ((Number(state.config?.java?.ram_mb || 4096)) / 1024).toFixed(1);
   if ($("hud-engine-val")) $("hud-engine-val").textContent = presetLabel;
+  const _hudMetaMap = Object.fromEntries((state.instancesMeta || []).map((m) => [m.id, m]));
+  const _hudModCount = Number((_hudMetaMap[inst.id] || {}).mod_count ?? inst.mod_count ?? 0);
   if ($("hud-ram-val")) $("hud-ram-val").textContent = `${ramGb} GB`;
-  if ($("hud-mods-val")) $("hud-mods-val").textContent = `${Number(inst.mod_count || 0)} Mods`;
+  if ($("hud-mods-val")) $("hud-mods-val").textContent = `${_hudModCount} Mods`;
   if ($("hud-guard-val")) $("hud-guard-val").textContent = state.platform?.is_linux ? "Vulkan Guard" : "Optimal";
+  const ramSel = $("play-ram-select");
+  if (ramSel) {
+    const curRam = String(Number(cfg.java?.ram_mb || 4096));
+    if (![...ramSel.options].some((o) => o.value === curRam)) {
+      const opt = document.createElement("option");
+      opt.value = curRam;
+      opt.textContent = `${(Number(curRam) / 1024).toFixed(1)} GB (Custom)`;
+      ramSel.appendChild(opt);
+    }
+    ramSel.value = curRam;
+  }
+  const presetSel = $("play-preset-select");
+  if (presetSel) {
+    const curPreset = cfg.optimization?.jvm_preset || "obsidian_ultra";
+    if ([...presetSel.options].some((o) => o.value === curPreset)) presetSel.value = curPreset;
+  }
+  const fsToggle = $("play-fullscreen-toggle");
+  if (fsToggle) fsToggle.checked = Boolean(cfg.game?.fullscreen);
   const verSel = $("play-version-select");
   if (verSel && mcVer) {
     if (![...verSel.options].some((o) => o.value === mcVer)) {
@@ -457,7 +492,7 @@ function renderPlayTab() {
   });
 
   // Loader select & pills
-  $("play-loader-select").value = ["vanilla", "fabric", "forge", "neoforge", "quilt"].includes(loader) ? loader : "vanilla";
+  $("play-loader-select").value = ["vanilla", "fabric", "forge", "neoforge", "quilt"].includes(loader) ? loader : "fabric";
   document.querySelectorAll("#home-loader-pills .pill").forEach((pill) => {
     pill.classList.toggle("active", pill.dataset.loaderPill === loader);
   });
@@ -473,6 +508,26 @@ function renderPlayTab() {
     opt.selected = s.address === savedQuick;
     srvSel.appendChild(opt);
   });
+
+  // Home Quick-Play server chips (1-click instant join)
+  const hqpChips = $("home-quickplay-chips");
+  if (hqpChips) {
+    hqpChips.innerHTML = "";
+    (cfg.servers || []).slice(0, 5).forEach((s) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "hqp-server-chip";
+      chip.title = `Launch directly into ${s.name} (${s.address})`;
+      chip.innerHTML = `<span class="hqp-dot"></span><span>${escapeHtml(s.name)}</span>`;
+      chip.onclick = async () => {
+        if ($("play-server-select")) $("play-server-select").value = s.address;
+        await saveConfigValue("quick_join_server", s.address);
+        showToast(`Joining ${s.name} (${s.address})...`, "info");
+        triggerLaunch();
+      };
+      hqpChips.appendChild(chip);
+    });
+  }
 
   // Update Obsidian Control Center real game info
   const metaMap = Object.fromEntries((state.instancesMeta || []).map((m) => [m.id, m]));
@@ -775,6 +830,8 @@ function renderPartnerServers() {
   const lang = state.config?.language || "en";
   const isAr = lang === "ar";
   const partners = state.partnerServers || [];
+  const section = grid.closest(".partner-servers-section");
+  if (section) section.hidden = partners.length === 0;
   const savedAddrs = new Set((state.config?.servers || []).map((s) => String(s.address || "").toLowerCase()));
   const activeQuick = String(state.config?.quick_join_server || "").toLowerCase();
 
@@ -1559,6 +1616,10 @@ function renderModpacksGrid() {
     const qBtn = card.querySelector('[data-act="quick"]');
     if (qBtn) {
       qBtn.onclick = async () => {
+        if ((p.project_type || "mod") === "mod") {
+          const ok = await confirmModConflictsBeforeInstall(p.slug || pid, p.title, "");
+          if (!ok) return;
+        }
         const inst = getActiveInstance();
         const mc = ($("modpack-mc-filter")?.value || "").trim() || inst.mc_version || state.config?.last_version || "1.21.4";
         const ldrPick = $("modpack-loader-filter")?.value || "all";
@@ -1571,6 +1632,104 @@ function renderModpacksGrid() {
     frag.appendChild(card);
   });
   grid.appendChild(frag);
+}
+
+async function confirmModConflictsBeforeInstall(slug, title, filename = "") {
+  if (!api()?.check_mod_conflicts) return true;
+  let check;
+  try {
+    check = await api().check_mod_conflicts(slug || "", title || "", filename || "");
+  } catch (err) {
+    console.warn("check_mod_conflicts failed:", err);
+    return true;
+  }
+  if (!check || !check.has_conflicts) return true;
+
+  const modal = $("mod-conflict-modal");
+  if (!modal) return true;
+
+  const isAr = (state.config?.language || "en") === "ar";
+  const conflicts = check.conflicts || [];
+  const warnings = check.warnings || [];
+
+  $("mod-conflict-title").textContent = isAr
+    ? "⚠ تحذير: تعارض مع مودات الكلاينت"
+    : "⚠ Warning: Mod Conflict Detected";
+
+  if (conflicts.length > 0) {
+    $("mod-conflict-desc").textContent = isAr
+      ? `المود "${title || slug}" يتعارض مع ${conflicts.length} مود مفعّل حاليًا في الكلاينت. يمكنك إلغاء العملية أو تعطيل المود المتعارض تلقائيًا وتثبيت اختيارك:`
+      : `"${title || slug}" conflicts with ${conflicts.length} currently enabled mod(s). You can cancel or disable the conflicting mod(s) and install your choice:`;
+  } else {
+    $("mod-conflict-desc").textContent = isAr
+      ? `تحذير بخصوص المود "${title || slug}": قد يسبب مشكلة في الاتصال ببعض السيرفرات.`
+      : `Warning about "${title || slug}": this mod may cause connection issues on some servers.`;
+  }
+
+  const listEl = $("mod-conflict-list");
+  listEl.innerHTML = "";
+  conflicts.forEach((c) => {
+    const item = document.createElement("div");
+    item.className = "conflict-item";
+    const srcLabel = c.source === "fps_suite"
+      ? (isAr ? "مود كلاينت" : "Client FPS Mod")
+      : (isAr ? "مثبّت" : "Installed");
+    item.innerHTML = `
+      <div class="conflict-item-title">
+        <span>⚠ ${escapeHtml(c.name || c.filename)}</span>
+        <span class="mod-origin-badge fps">${escapeHtml(srcLabel)}</span>
+      </div>
+      <div class="muted mono" style="font-size:11px">${escapeHtml(c.filename)}</div>
+      <div class="muted" style="font-size:12px">${escapeHtml(isAr ? (c.reason_ar || c.reason_en) : (c.reason_en || c.reason_ar))}</div>
+    `;
+    listEl.appendChild(item);
+  });
+  warnings.forEach((w) => {
+    const item = document.createElement("div");
+    item.className = "conflict-item";
+    item.innerHTML = `
+      <div class="conflict-item-title"><span>⚠ ${escapeHtml(title || slug)}</span></div>
+      <div class="muted" style="font-size:12px">${escapeHtml(isAr ? (w.reason_ar || w.reason_en) : (w.reason_en || w.reason_ar))}</div>
+    `;
+    listEl.appendChild(item);
+  });
+
+  const cancelBtn = $("btn-conflict-cancel");
+  const replaceBtn = $("btn-conflict-replace");
+  const closeBtn = $("btn-conflict-close");
+  cancelBtn.textContent = isAr ? "إلغاء العملية" : "Cancel";
+  replaceBtn.textContent = conflicts.length > 0
+    ? (isAr ? "تعطيل المود المتعارض وتثبيت اختياري" : "Disable Conflicting & Install")
+    : (isAr ? "تثبيت على أي حال" : "Install Anyway");
+
+  modal.classList.remove("hidden");
+
+  return new Promise((resolve) => {
+    const finish = (proceed) => {
+      modal.classList.add("hidden");
+      cancelBtn.onclick = null;
+      closeBtn.onclick = null;
+      replaceBtn.onclick = null;
+      resolve(proceed);
+    };
+    cancelBtn.onclick = () => finish(false);
+    closeBtn.onclick = () => finish(false);
+    replaceBtn.onclick = async () => {
+      replaceBtn.disabled = true;
+      try {
+        if (conflicts.length > 0 && api()?.disable_conflicting_mods) {
+          const toDisable = conflicts.map((c) => c.filename).filter(Boolean);
+          state.instanceMods = (await api().disable_conflicting_mods(toDisable)) || state.instanceMods;
+          renderModsManagerList();
+        }
+      } catch (err) {
+        console.warn("disable_conflicting_mods failed:", err);
+      } finally {
+        replaceBtn.disabled = false;
+      }
+      finish(true);
+    };
+  });
 }
 
 async function openModpackModal(pack) {
@@ -1599,6 +1758,10 @@ async function openModpackModal(pack) {
         <button class="btn-primary-sm">Install</button>
       `;
       row.querySelector("button").onclick = async () => {
+        if ((pack.project_type || "mod") === "mod") {
+          const ok = await confirmModConflictsBeforeInstall(pack.slug || pack.project_id || "", pack.title, v.filename || "");
+          if (!ok) return;
+        }
         closeModpackModal();
       closeProfileWizard();
         showProgress(`Installing ${pack.title}...`, 15);
@@ -1932,6 +2095,7 @@ function closeEditProfileModal() {
 function syncLaunchStopButtons(running, versionLabel = "Minecraft") {
   state.gameRunning = Boolean(running);
   document.body.classList.toggle("game-running", state.gameRunning);
+  document.documentElement.dataset.gameRunning = state.gameRunning ? "true" : "false";
   const playBtn = $("btn-play");
   const killBtn = $("btn-kill");
   if (playBtn) {
@@ -2070,13 +2234,13 @@ function syncJavaAndSettingsUI() {
   const javaMode = cfg.java?.mode === "manual" ? `Java ${cfg.java?.preferred_version || "Manual"}` : "Java: Auto";
   if ($("stat-java")) $("stat-java").textContent = javaMode;
 
-  if ($("cfg-cf-key")) $("cfg-cf-key").value = cfg.api_keys?.curseforge_api_key || "";
-  if ($("cfg-mr-key")) $("cfg-mr-key").value = cfg.api_keys?.modrinth_api_key || "";
-  if ($("cfg-ms-client")) $("cfg-ms-client").value = cfg.api_keys?.microsoft_client_id || "";
+  if ($("cfg-cf-key")) { $("cfg-cf-key").value = ""; $("cfg-cf-key").placeholder = cfg.api_keys?.curseforge_api_key_configured ? "Configured (stored securely)" : "Optional CurseForge API key"; }
+  if ($("cfg-mr-key")) { $("cfg-mr-key").value = ""; $("cfg-mr-key").placeholder = cfg.api_keys?.modrinth_api_key_configured ? "Configured (stored securely)" : "Optional Modrinth API key"; }
+  if ($("cfg-ms-client")) { $("cfg-ms-client").value = ""; $("cfg-ms-client").placeholder = cfg.api_keys?.microsoft_client_id_configured ? "Configured (stored securely)" : "Optional Microsoft Client ID"; }
   if ($("cfg-width")) $("cfg-width").value = String(cfg.game?.width || 1280);
   if ($("cfg-height")) $("cfg-height").value = String(cfg.game?.height || 720);
   if ($("cfg-fullscreen")) $("cfg-fullscreen").checked = Boolean(cfg.game?.fullscreen);
-  if ($("cfg-borderless-fullscreen")) $("cfg-borderless-fullscreen").checked = cfg.game?.borderless_fullscreen !== false;
+  if ($("cfg-borderless-fullscreen")) $("cfg-borderless-fullscreen").checked = Boolean(cfg.game?.borderless_fullscreen);
   if ($("cfg-hide-on-start")) $("cfg-hide-on-start").checked = Boolean(cfg.game?.close_launcher_on_start);
   if ($("cfg-offline-skin-pack")) $("cfg-offline-skin-pack").checked = Boolean(cfg.skins?.apply_offline_pack);
 
@@ -2229,33 +2393,72 @@ async function openPreflightModal() {
   }
 }
 
+const PALETTE_HANDLERS = {
+  launch: () => triggerLaunch(),
+  mods: () => switchTab("mods"),
+  import_jar: () => $("btn-modhub-import-jar")?.click(),
+  open_mods: () => api()?.open_folder("mods"),
+  open_instance: () => api()?.open_folder("instance"),
+  fps_boost: () => $("btn-hero-hyperdrive")?.click(),
+  auto_ram: () => $("btn-play-auto-ram")?.click(),
+  modpacks: () => switchTab("modpacks"),
+  servers: () => switchTab("servers"),
+  preflight: () => openPreflightModal(),
+  update: () => switchTab("update"),
+  import_profile: () => $("btn-import-profile")?.click(),
+  content: () => switchTab("content"),
+  clean_cache: () => runTurboOptimize(),
+  toggle_theme: async () => { await saveConfigValue("theme", state.config?.theme === "dark" ? "light" : "dark"); applyThemeAndI18n(); },
+  toggle_lang: async () => { await saveConfigValue("language", state.config?.language === "ar" ? "en" : "ar"); applyThemeAndI18n(); },
+  console: () => switchTab("console"),
+};
+
 function openPalette() {
   const list = $("palette-list");
   if (!list) return;
-  const actions = [
-    { label: "🚀 Launch Obsidian Client (Ctrl+Enter)", run: () => triggerLaunch() },
-    { label: "⚡ Run 1-Click FPS Boost", run: () => $("btn-hero-hyperdrive")?.click() },
-    { label: "🩺 Run Pre-Flight System & Vulkan Health Check", run: () => openPreflightModal() },
-    { label: "⚡ Install Obsidian FPS Boost Suite", run: () => { switchTab("boost"); $("btn-install-fps-suite")?.click(); } },
-    { label: "📦 Import Portable Profile (.obsprofile.zip)", run: () => $("btn-import-profile")?.click() },
-    { label: "🌍 Open Worlds, Resource Packs & Shaders Hub", run: () => switchTab("content") },
-    { label: "🧹 Turbo Clean Cache & RAM", run: () => runTurboOptimize() },
-    { label: "🎨 Switch Dark OLED / Pearl Light Theme", run: async () => { await saveConfigValue("theme", state.config?.theme === "dark" ? "light" : "dark"); applyThemeAndI18n(); } },
-    { label: "🌐 Switch English / العربية", run: async () => { await saveConfigValue("language", state.config?.language === "ar" ? "en" : "ar"); applyThemeAndI18n(); } },
-    { label: "🖥️ Open Live Console", run: () => switchTab("console") },
-  ];
-  list.innerHTML = "";
-  actions.forEach((a) => {
-    const btn = document.createElement("button");
-    btn.className = "palette-item";
-    btn.textContent = a.label;
-    btn.onclick = () => {
-      closePalette();
-      a.run();
-    };
-    list.appendChild(btn);
-  });
+
+  const renderFiltered = async (query = "") => {
+    let matched = [];
+    try {
+      const res = await api()?.ui_rank_palette(query);
+      if (res && Array.isArray(res.items)) matched = res.items;
+    } catch (_) {}
+    list.innerHTML = "";
+    matched.forEach((a) => {
+      const btn = document.createElement("button");
+      btn.className = "palette-item";
+      btn.textContent = a.label;
+      btn.onclick = () => {
+        closePalette();
+        PALETTE_HANDLERS[a.id]?.();
+      };
+      list.appendChild(btn);
+    });
+    if (!matched.length) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.style.padding = "12px";
+      empty.textContent = "No matching quick actions.";
+      list.appendChild(empty);
+    }
+    return matched;
+  };
+
+  renderFiltered("");
   $("palette-overlay")?.classList.remove("hidden");
+  const searchEl = $("palette-search");
+  if (searchEl) {
+    searchEl.value = "";
+    searchEl.oninput = debounce(() => renderFiltered(searchEl.value), 40);
+    searchEl.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const first = list.querySelector(".palette-item");
+        if (first) first.click();
+      }
+    };
+    setTimeout(() => searchEl.focus(), 20);
+  }
 }
 
 function closePalette() {
@@ -2341,6 +2544,17 @@ window.__onBackendEvent = (eventName, payload = {}) => {
     } else {
       showToast(payload.error || "Install failed.", "error");
     }
+  } else if (eventName === "launch_error") {
+    state.launching = false;
+    syncLaunchStopButtons(false);
+    hideProgress();
+    showToast(payload.message || payload.error || "Operation failed.", "error");
+  } else if (eventName === "playstyle_pack_done") {
+    hideProgress();
+    const installedCount = (payload.installed || []).length;
+    showToast(`${payload.title || "Pro Pack"} ready! (${installedCount} mods installed & tuned)`, "success");
+    reloadBootstrapConfig();
+    refreshInstanceMods();
   } else if (eventName === "fps_suite_installed") {
     hideProgress();
     if (payload.ok) {
@@ -2415,7 +2629,7 @@ function wireEvents() {
         const res = await api().apply_hyperdrive_turbo();
         state.config = res.config || state.config;
         syncJavaAndSettingsUI();
-        renderPlayState();
+        renderPlayTab();
         showToast(`⚡ FPS Boost active! (${res.recommended_mb} MB RAM, freed ${res.freed_mb} MB)`, "success");
       } catch (err) {
         showToast(err.message || String(err), "error");
@@ -2627,16 +2841,25 @@ function wireEvents() {
     if (e.target.id === "palette-overlay") closePalette();
   };
   document.addEventListener("keydown", (e) => {
+    const tag = (e.target?.tagName || "").toLowerCase();
+    const typing = tag === "input" || tag === "textarea" || tag === "select";
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       openPalette();
     } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
       triggerLaunch();
+    } else if (e.altKey && !typing) {
+      const altTabs = { "1": "play", "2": "mods", "3": "modpacks", "4": "servers", "5": "boost", "6": "settings" };
+      if (altTabs[e.key]) {
+        e.preventDefault();
+        switchTab(altTabs[e.key]);
+      }
     } else if (e.key === "Escape") {
       closePalette();
       closeModpackModal();
       closeProfileWizard();
+      $("launch-config-drawer")?.classList.add("hidden");
     }
   });
 
@@ -2726,10 +2949,110 @@ function wireEvents() {
     showToast("Game process stopped.", "info");
   };
   $("btn-open-inst-folder").onclick = () => api()?.open_folder("instance");
+  const doHomeQuickJoin = async () => {
+    const ip = ($("home-quick-ip")?.value || "").trim();
+    if (!ip) {
+      showToast("Enter a server IP first (e.g. blocksmc.com).", "error");
+      return;
+    }
+    await saveConfigValue("quick_join_server", ip);
+    if ($("play-server-select")) {
+      if (![...$("play-server-select").options].some((o) => o.value === ip)) {
+        const opt = document.createElement("option");
+        opt.value = ip;
+        opt.textContent = ip;
+        $("play-server-select").appendChild(opt);
+      }
+      $("play-server-select").value = ip;
+    }
+    showToast(`Launching directly into ${ip}...`, "info");
+    triggerLaunch();
+  };
+  if ($("btn-home-quick-join")) $("btn-home-quick-join").onclick = doHomeQuickJoin;
+  if ($("home-quick-ip")) {
+    $("home-quick-ip").onkeydown = (e) => { if (e.key === "Enter") doHomeQuickJoin(); };
+  }
+  document.querySelectorAll("[data-playstyle-pack]").forEach((card) => {
+    card.onclick = async () => {
+      const packId = card.dataset.playstylePack;
+      const inst = getActiveInstance();
+      const mcVer = $("play-version-select")?.value || inst.mc_version || "1.21.4";
+      const loader = $("play-loader-select")?.value || inst.loader || "fabric";
+      showProgress(`Installing ${packId.replace("_", " ").toUpperCase()} Pack for MC ${mcVer}...`, 15);
+      try {
+        await api().install_playstyle_pack(packId, mcVer, loader);
+      } catch (err) {
+        hideProgress();
+        showToast(err.message || String(err), "error");
+      }
+    };
+  });
+  if ($("btn-hero-mods")) {
+    $("btn-hero-mods").onclick = () => switchTab("mods");
+  }
+  if ($("btn-open-mods-folder")) {
+    $("btn-open-mods-folder").onclick = () => api()?.open_folder("mods");
+  }
+  if ($("btn-modhub-open-mods")) {
+    $("btn-modhub-open-mods").onclick = () => api()?.open_folder("mods");
+  }
+  if ($("btn-modhub-import-jar")) {
+    $("btn-modhub-import-jar").onclick = async () => {
+      try {
+        const res = await api().pick_and_import_mod();
+        if (res?.cancelled) return;
+        showToast(`Imported ${res?.imported || "mod"} into active profile!`, "success");
+        await reloadBootstrapConfig();
+      } catch (err) {
+        showToast(err.message || String(err), "error");
+      }
+    };
+  }
+  if ($("play-ram-select")) {
+    $("play-ram-select").onchange = async (e) => {
+      const mb = Number(e.target.value) || 4096;
+      await saveConfigValue("java.ram_mb", mb);
+      renderPlayTab();
+      showToast(`Allocated RAM set to ${(mb / 1024).toFixed(1)} GB.`, "success");
+    };
+  }
+  if ($("btn-play-auto-ram")) {
+    $("btn-play-auto-ram").onclick = async () => {
+      try {
+        const res = await api().auto_tune_ram();
+        await reloadBootstrapConfig();
+        const mb = Number(res?.recommended_mb || state.config?.java?.ram_mb || 4096);
+        showToast(`RAM auto-tuned to ${(mb / 1024).toFixed(1)} GB for your system.`, "success");
+      } catch (err) {
+        showToast(err.message || String(err), "error");
+      }
+    };
+  }
+  if ($("play-preset-select")) {
+    $("play-preset-select").onchange = async (e) => {
+      await saveConfigValue("optimization.jvm_preset", e.target.value);
+      renderPlayTab();
+      showToast(`Performance mode switched to ${e.target.value.replace(/_/g, " ").toUpperCase()}.`, "success");
+    };
+  }
+  if ($("play-fullscreen-toggle")) {
+    $("play-fullscreen-toggle").onchange = async (e) => {
+      await saveConfigValue("game.fullscreen", Boolean(e.target.checked));
+      showToast(e.target.checked ? "Fullscreen launch enabled." : "Windowed launch enabled.", "info");
+    };
+  }
+  if ($("modpack-mc-filter")) {
+    $("modpack-mc-filter").onkeydown = (e) => {
+      if (e.key === "Enter") {
+        state.modpackOffset = 0;
+        searchModpacks(false);
+      }
+    };
+  }
   $("btn-create-profile").onclick = async () => {
     const name = ($("new-profile-name").value || "").trim();
     try {
-      await api().create_instance(name, $("play-version-select").value || "1.21.4", $("play-loader-select").value || "vanilla");
+      await api().create_instance(name, $("play-version-select").value || "1.21.4", $("play-loader-select").value || "fabric");
       $("new-profile-name").value = "";
       await reloadBootstrapConfig();
       showToast(`Created profile: ${name}`, "success");
@@ -3218,14 +3541,14 @@ function renderProfileWizardStep() {
 
 function openProfileWizard() {
   state.pwStep = 1;
-  state.pwLoader = "vanilla";
+  state.pwLoader = "fabric";
   if ($("pw-name")) $("pw-name").value = "";
   if ($("pw-error")) $("pw-error").classList.add("hidden");
   const curRam = Math.min(16384, Math.max(1024, Number(state.config?.java?.ram_mb || 4096)));
   if ($("pw-ram-slider")) $("pw-ram-slider").value = String(curRam);
   if ($("pw-ram-label")) $("pw-ram-label").textContent = `${curRam} MB (${(curRam / 1024).toFixed(1)} GB)`;
   document.querySelectorAll("#pw-loader-grid .pw-choice").forEach((b) => {
-    b.classList.toggle("active", b.dataset.pwLoader === "vanilla");
+    b.classList.toggle("active", b.dataset.pwLoader === "fabric");
   });
   renderProfileWizardStep();
   $("profile-wizard-modal")?.classList.remove("hidden");
@@ -3412,9 +3735,14 @@ function renderWorldsList(worlds) {
       }
     };
     card.querySelector('[data-act="del"]').onclick = async () => {
-      const next = await api().delete_world(w.name);
-      renderWorldsList(next || []);
-      showToast(`Deleted world "${w.name}"`, "info");
+      if (!window.confirm(`Delete world "${w.name}" permanently? This cannot be undone.`)) return;
+      try {
+        const next = await api().delete_world(w.name);
+        renderWorldsList(next || []);
+        showToast(`Deleted world "${w.name}"`, "info");
+      } catch (err) {
+        showToast(err.message || String(err), "error");
+      }
     };
     wrap.appendChild(card);
   });
@@ -3558,7 +3886,7 @@ async function reloadBootstrapConfig() {
   if (!api()) return;
   const boot = await api().get_bootstrap_state();
   state.appName = boot.app_name || "Obsidian Client";
-  state.appVersion = boot.app_version || "2.2.0";
+  state.appVersion = boot.app_version || "2.3.0";
   state.config = boot.config;
   state.translations = boot.translations || state.translations;
   state.accentColors = boot.accent_colors || {};
@@ -3592,10 +3920,8 @@ async function reloadBootstrapConfig() {
 }
 
 async function bootstrap() {
-  try { wireEvents();
-  wireShiftGuiEvents();
-  loadShiftGuiStudio(); } catch (e) { console.error("wireEvents error:", e); }
-  try { wireBlackDiamondControls(); } catch (e) { console.error("wireBlackDiamondControls error:", e); }
+  try { wireEvents(); } catch (e) { console.error("wireEvents error:", e); }
+  try { wireBlackDiamondControls(); wireRailTooltipPortal(); } catch (e) { console.error("wireBlackDiamondControls error:", e); }
   try { wireContentHubControls(); } catch (e) { console.error("wireContentHubControls error:", e); }
   if (!api()) {
     setTimeout(dismissSplash, 350);
@@ -3608,7 +3934,8 @@ async function bootstrap() {
   }
   loadVersions(false);
   pollTelemetry();
-  setInterval(() => { if (!document.hidden) pollTelemetry(); }, 6000);
+  const isLite = document.documentElement.getAttribute("data-perf") === "lite";
+  setInterval(() => { if (!document.hidden && !state.gameRunning) pollTelemetry(); }, isLite ? 20000 : 10000);
 }
 setTimeout(dismissSplash, 1400);
 
@@ -3899,30 +4226,12 @@ let activeConfigModuleId = null;
 let _sgSaveTimer = null;
 let _sgSaveQueue = Promise.resolve();
 
-function saveShiftGuiDebounced(immediate = false) {
-  if (!shiftGuiState) return;
-  if (_sgSaveTimer) clearTimeout(_sgSaveTimer);
-  const run = () => {
-    const snapshot = JSON.parse(JSON.stringify(shiftGuiState));
-    _sgSaveQueue = _sgSaveQueue.catch(() => {}).then(async () => {
-      try { await api().save_shift_gui_config(snapshot); }
-      catch (err) { showToast(`Could not save HUD settings: ${err.message || err}`, "error"); }
-    });
-  };
-  if (immediate) {
-    run();
-  } else {
-    _sgSaveTimer = setTimeout(run, 180);
-  }
+function saveShiftGuiDebounced(_immediate = false) {
+  // Shift GUI is locked/disabled in Obsidian Client v2.3 FPS release.
 }
 
 async function loadShiftGuiStudio() {
-  try {
-    shiftGuiState = await api().get_shift_gui_config();
-  } catch (_) {
-    shiftGuiState = null;
-  }
-  renderShiftGuiStudio();
+  shiftGuiState = null;
 }
 
 function openShiftGuiModuleModal(id) {
@@ -4215,7 +4524,7 @@ function wireShiftGuiEvents() {
 }
 
 
-// --- v2.2 Discord RPC & GitHub Self-Updater ---
+// --- v2.3 Discord RPC & GitHub Self-Updater ---
 let __pendingUpdateAsset = null;
 
 async function syncDiscordRpcSettings() {
@@ -4247,13 +4556,17 @@ async function initDiscordRpcAndUpdaterUI() {
     try {
       const res = await api().check_launcher_updates();
       if (res && res.update_available) {
-        __pendingUpdateAsset = { url: res.asset_url || "", name: res.asset_name || "" };
-        if (statusEl) statusEl.textContent = `New version v${res.latest_version} available! (Current: v${res.current_version})`;
+        __pendingUpdateAsset = { url: res.asset_url || "", name: res.asset_name || "", sha256: res.asset_sha256 || "" };
+        if (statusEl) {
+          statusEl.textContent = res.asset_sha256
+            ? `New version v${res.latest_version} available (SHA-256 verified)! (Current: v${res.current_version})`
+            : `New version v${res.latest_version} available — download manually from GitHub Releases (no SHA-256 manifest published).`;
+        }
         if (notesEl && res.release_notes) {
           notesEl.textContent = res.release_notes;
           notesEl.classList.remove("hidden");
         }
-        if (applyBtn && res.asset_url) applyBtn.classList.remove("hidden");
+        if (applyBtn && res.asset_url && res.asset_sha256) applyBtn.classList.remove("hidden");
       } else if (res && res.ok) {
         if (statusEl) statusEl.textContent = `You are on the latest version (v${res.current_version}).`;
       } else {
@@ -4267,11 +4580,11 @@ async function initDiscordRpcAndUpdaterUI() {
   $("btn-apply-launcher-update")?.addEventListener("click", async () => {
     const statusEl = $("update-status-text");
     const applyBtn = $("btn-apply-launcher-update");
-    if (!__pendingUpdateAsset?.url) return;
+    if (!__pendingUpdateAsset?.url || !__pendingUpdateAsset?.sha256) return;
     if (applyBtn) applyBtn.disabled = true;
-    if (statusEl) statusEl.textContent = "Backing up config & downloading update (all worlds/mods preserved)...";
+    if (statusEl) statusEl.textContent = "Backing up config, downloading & verifying SHA-256...";
     try {
-      const res = await api().apply_launcher_update(__pendingUpdateAsset.url, __pendingUpdateAsset.name);
+      const res = await api().apply_launcher_update(__pendingUpdateAsset.url, __pendingUpdateAsset.name, __pendingUpdateAsset.sha256);
       if (res?.ok) {
         if (statusEl) statusEl.textContent = res.message || "Update downloaded safely! Restart Obsidian Client to finish.";
       } else {
@@ -4285,4 +4598,60 @@ async function initDiscordRpcAndUpdaterUI() {
 
 document.addEventListener("DOMContentLoaded", () => {
   setTimeout(initDiscordRpcAndUpdaterUI, 250);
+});
+
+
+/* ==========================================================================
+   v2.3 Global Fixed-Position Sidebar Tooltip Portal (Zero Clipping / Topmost)
+   ========================================================================== */
+function wireRailTooltipPortal() {
+  const tip = $("obsidian-rail-tooltip");
+  const rail = $("obsidian-rail");
+  if (!tip || !rail) return;
+
+  const hideTip = () => {
+    tip.classList.remove("visible");
+    tip.setAttribute("aria-hidden", "true");
+  };
+
+  const showTip = (btn) => {
+    if (!rail.classList.contains("collapsed")) {
+      hideTip();
+      return;
+    }
+    const labelEl = btn.querySelector(".rail-label");
+    const text = (labelEl?.textContent || btn.getAttribute("data-tooltip") || btn.getAttribute("title") || "").trim();
+    if (!text) return;
+    tip.textContent = text;
+    const rect = btn.getBoundingClientRect();
+    const isRtl = document.documentElement.getAttribute("dir") === "rtl";
+    tip.style.top = `${Math.round(rect.top + rect.height / 2)}px`;
+    if (isRtl) {
+      tip.style.left = "auto";
+      tip.style.right = `${Math.round(window.innerWidth - rect.left + 12)}px`;
+    } else {
+      tip.style.right = "auto";
+      tip.style.left = `${Math.round(rect.right + 12)}px`;
+    }
+    tip.classList.add("visible");
+    tip.setAttribute("aria-hidden", "false");
+  };
+
+  document.querySelectorAll("#nav-list .rail-btn[data-tooltip]").forEach((btn) => {
+    // Remove native browser title tooltip on collapsed rail so only our crisp portal shows
+    btn.removeAttribute("title");
+    btn.addEventListener("mouseenter", () => showTip(btn));
+    btn.addEventListener("mouseleave", hideTip);
+    btn.addEventListener("focus", () => showTip(btn));
+    btn.addEventListener("blur", hideTip);
+    btn.addEventListener("click", hideTip);
+  });
+
+  rail.addEventListener("scroll", hideTip, true);
+  window.addEventListener("resize", hideTip);
+}
+
+// v2.3 Zero-GPU-Overhead Sleep Mode when window is minimized/hidden
+document.addEventListener("visibilitychange", () => {
+  document.documentElement.dataset.windowHidden = document.hidden ? "true" : "false";
 });

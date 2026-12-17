@@ -1,14 +1,21 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Cross-platform PyInstaller spec for Obsidian Client v2.1 (Windows .exe & Linux AppImage binary)."""
+"""Cross-platform PyInstaller spec for Obsidian Client v2.3 (Windows .exe & Linux AppImage binary)."""
 
 import sys
 from pathlib import Path
 
 block_cipher = None
 is_win = sys.platform.startswith("win")
-icon_file = "ui/icons/obsidian.ico" if is_win else "ui/icons/obsidian-256.png"
+is_mac = sys.platform == "darwin"
+if is_win:
+    icon_file = "ui/icons/obsidian.ico"
+elif is_mac and Path("ui/icons/obsidian.icns").exists():
+    icon_file = "ui/icons/obsidian.icns"
+else:
+    icon_file = "ui/icons/obsidian-256.png"
 if not Path(icon_file).exists():
     icon_file = None
+version_file = "installer/version_info.txt" if (is_win and Path("installer/version_info.txt").exists()) else None
 
 a = Analysis(
     ["app.py"],
@@ -17,7 +24,6 @@ a = Analysis(
     datas=[
         ("ui", "ui"),
         ("assets", "assets"),
-        ("launcher/assets", "launcher/assets"),
         *(
             [("bin/obsidian-core.exe" if is_win else "bin/obsidian-core", "bin")]
             if Path("bin/obsidian-core.exe" if is_win else "bin/obsidian-core").is_file()
@@ -26,19 +32,27 @@ a = Analysis(
     ],
     hiddenimports=[
         "webview",
-        "launcher.shift_overlay",
         "minecraft_launcher_lib",
         "PIL",
         "PIL.Image",
         "PIL.ImageDraw",
         "psutil",
         "requests",
+        *(["objc", "Foundation", "AppKit", "WebKit", "Cocoa"] if is_mac else []),
     ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
         "tkinter",
+        "ftplib",
+        "imaplib",
+        "poplib",
+        "smtplib",
+        "telnetlib",
+        "nntplib",
+        "mailbox",
+        "pydoc_data",
         "unittest",
         "test",
         "pydoc",
@@ -70,6 +84,25 @@ a = Analysis(
         "jupyter",
         "pytest",
         "sphinx",
+        "pygments",
+        "docutils",
+        "PIL.ImageTk",
+        "PIL.ImageQt",
+        "PIL.ImageShow",
+        "PIL.ImageGrab",
+        "PIL.SpiderImagePlugin",
+        "PIL.FpxImagePlugin",
+        "PIL.MicImagePlugin",
+        "PIL.MpegImagePlugin",
+        "PIL.PalmImagePlugin",
+        "PIL.PdfImagePlugin",
+        "PIL.PsdImagePlugin",
+        "PIL.SunImagePlugin",
+        "PIL.TgaImagePlugin",
+        "PIL.WmfImagePlugin",
+        "PIL.XbmImagePlugin",
+        "PIL.XpmImagePlugin",
+        "psutil.tests",
         "PyQt5",
         "PyQt6",
         "PySide6",
@@ -107,11 +140,26 @@ a = Analysis(
         "PySide6.QtPrintSupport",
     ],
     noarchive=False,
+    optimize=2,
 )
 
 # Trim unused Qt translations, debug maps, and static archives to shrink output size
-_DROP_PREFIXES = ("PySide6/Qt/translations/", "PySide6/translations/")
-_DROP_EXTS = (".pdb", ".map", ".a")
+_DROP_PREFIXES = (
+    "PySide6/Qt/translations/",
+    "PySide6/translations/",
+    "share/locale/",
+    "share/icons/",
+    "share/themes/",
+    "share/doc/",
+    "share/man/",
+    "share/gtk-doc/",
+    "share/gir-1.0/",
+    "share/gtksourceview",
+    "share/backgrounds/",
+    "share/sounds/",
+    "share/mime/",
+)
+_DROP_EXTS = (".pdb", ".map", ".a", ".pyi", ".c", ".h", ".pxd")
 a.datas = [
     d for d in a.datas
     if not str(d[0]).replace("\\", "/").startswith(_DROP_PREFIXES)
@@ -134,14 +182,38 @@ exe = EXE(
     name="ObsidianClient",
     debug=False,
     bootloader_ignore_signals=False,
-    strip=not is_win,
-    upx=True,
+    strip=(not is_win and not is_mac),
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
+    uac_admin=False,
     disable_windowed_traceback=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
     icon=icon_file,
+    version=version_file,
 )
+
+if is_mac:
+    app = BUNDLE(
+        exe,
+        name="ObsidianClient.app",
+        icon=icon_file,
+        bundle_identifier="com.obsidianclient.launcher",
+        info_plist={
+            "CFBundleName": "Obsidian Client",
+            "CFBundleDisplayName": "Obsidian Client",
+            "CFBundleShortVersionString": "2.3.0",
+            "CFBundleVersion": "2.3.0",
+            "CFBundleIconFile": "obsidian.icns",
+            "NSHighResolutionCapable": True,
+            "NSSupportsAutomaticGraphicsSwitching": False,
+            "NSAppSleepDisabled": True,
+            "LSSupportsGameMode": True,
+            "LSApplicationCategoryType": "public.app-category.games",
+            "LSMinimumSystemVersion": "12.0",
+            "NSHumanReadableCopyright": "Copyright © Obsidian Client Contributors (MIT License)",
+        },
+    )

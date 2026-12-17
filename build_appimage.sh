@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Obsidian Client v2.2 — Portable Linux AppImage Builder (x86_64 & aarch64)
+# Obsidian Client v2.3 — Portable Linux AppImage Builder (x86_64 & aarch64)
 # Produces: dist/ObsidianClient-<arch>.AppImage
 # ==============================================================================
 set -euo pipefail
@@ -17,7 +17,7 @@ else
   APPIMAGETOOL_ARCH="$ARCH"
 fi
 
-echo "🔨 Building Obsidian Client v2.2 Linux AppImage for ${APPIMAGETOOL_ARCH}..."
+echo "🔨 Building Obsidian Client v2.3 Linux AppImage for ${APPIMAGETOOL_ARCH}..."
 
 # 1. Ensure venv + PyInstaller (cached via requirements.txt sha256 stamp for fast rebuilds)
 if [ ! -f ".venv/bin/activate" ]; then
@@ -30,8 +30,8 @@ source .venv/bin/activate
 REQ_HASH="$(sha256sum requirements.txt | awk '{print $1}')"
 STAMP_FILE=".venv/.deps_stamp"
 if [ ! -f "$STAMP_FILE" ] || [ "$(cat "$STAMP_FILE" 2>/dev/null || true)" != "$REQ_HASH" ] || ! python -m PyInstaller --version >/dev/null 2>&1; then
-  pip install --upgrade pip pyinstaller
-  pip install -r requirements.txt
+  pip install --prefer-binary "pyinstaller>=6.11,<7.0"
+  pip install --prefer-binary --no-compile -r requirements.txt
   printf '%s' "$REQ_HASH" > "$STAMP_FILE"
 fi
 
@@ -41,11 +41,11 @@ if [ "${OBSIDIAN_SKIP_RUST_BUILD:-0}" -ne 1 ]; then
 fi
 
 # 2. Build standalone Linux binary via PyInstaller (incremental cache by default; pass --clean to wipe)
-PYI_FLAGS=("--noconfirm")
+PYI_FLAGS=("--noconfirm" "--workpath" "build/pyi_linux")
 if [ "${OBSIDIAN_CLEAN_BUILD:-0}" -eq 1 ]; then
   PYI_FLAGS+=("--clean")
 fi
-pyinstaller "${PYI_FLAGS[@]}" ObsidianClient.spec
+PYTHONOPTIMIZE=2 pyinstaller "${PYI_FLAGS[@]}" ObsidianClient.spec
 
 # 3. Assemble AppDir
 APPDIR="build/ObsidianClient.AppDir"
@@ -76,10 +76,16 @@ APPIMAGETOOL_BIN="$(command -v appimagetool || true)"
 if [ -z "$APPIMAGETOOL_BIN" ]; then
   APPIMAGETOOL_BIN="build/appimagetool-${APPIMAGETOOL_ARCH}.AppImage"
   if [ ! -x "$APPIMAGETOOL_BIN" ]; then
+    if [ -z "${APPIMAGETOOL_SHA256:-}" ]; then
+      echo "❌ Refusing to download unverified appimagetool. Install appimagetool locally or export APPIMAGETOOL_SHA256=<expected_sha256>." >&2
+      exit 1
+    fi
     echo "⬇️ Downloading appimagetool for ${APPIMAGETOOL_ARCH}..."
     curl -fSL \
       "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${APPIMAGETOOL_ARCH}.AppImage" \
-      -o "$APPIMAGETOOL_BIN"
+      -o "${APPIMAGETOOL_BIN}.tmp"
+    echo "${APPIMAGETOOL_SHA256}  ${APPIMAGETOOL_BIN}.tmp" | sha256sum -c -
+    mv -f "${APPIMAGETOOL_BIN}.tmp" "$APPIMAGETOOL_BIN"
     chmod +x "$APPIMAGETOOL_BIN"
   fi
 fi

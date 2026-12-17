@@ -1,3 +1,11 @@
+mod api_client;
+mod diagnostics_engine;
+mod hardware_engine;
+mod jvm_engine;
+mod mc_resolver;
+mod mod_configs;
+mod ui_engine;
+
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -5,7 +13,7 @@ use sha2::Sha256;
 use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -59,10 +67,20 @@ struct JarModInfo {
     size_kb: f64,
 }
 
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
 fn sha1_hex(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha1::new();
-    let mut buf = [0u8; 65536];
+    let mut buf = [0u8; 131072];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
@@ -71,7 +89,7 @@ fn sha1_hex(path: &Path) -> io::Result<String> {
         hasher.update(&buf[..n]);
     }
     let digest = hasher.finalize();
-    Ok(digest.iter().map(|b| format!("{:02x}", b)).collect())
+    Ok(hex_encode(&digest))
 }
 
 fn is_cancelled(flag: &AtomicBool, cancel_file: &Option<PathBuf>) -> bool {
@@ -92,9 +110,9 @@ fn download_one(
     item: &DownloadItem,
     bytes_counter: &AtomicU64,
     cancel_flag: &AtomicBool,
-    cancel_file: &Option<PathBuf>,
+    io_buf: &mut [u8],
 ) -> Result<(), String> {
-    if is_cancelled(cancel_flag, cancel_file) {
+    if cancel_flag.load(Ordering::Relaxed) {
         return Err("cancelled".to_string());
     }
     let dest = Path::new(&item.dest);
@@ -134,29 +152,38 @@ fn download_one(
 
     for (u_idx, target_url) in urls.iter().enumerate() {
       for attempt in 0..2 {
-        if is_cancelled(cancel_flag, cancel_file) {
+        if cancel_flag.load(Ordering::Relaxed) {
             let _ = fs::remove_file(&part_path);
             return Err("cancelled".to_string());
         }
+        let expected_sha1 = item.sha1.as_deref().filter(|s| !s.is_empty());
         match agent.get(target_url).call() {
             Ok(resp) => {
                 let mut reader = resp.into_reader();
-                let mut out = File::create(&part_path).map_err(|e| e.to_string())?;
-                let mut hasher = Sha1::new();
-                let mut buf = vec![0u8; 262144]; // 256 KB high-throughput buffer
+                let raw_out = File::create(&part_path).map_err(|e| e.to_string())?;
+                let mut out = BufWriter::with_capacity(262144, raw_out);
+                let mut hasher = expected_sha1.map(|_| Sha1::new());
+                let mut local_bytes: u64 = 0;
                 let mut read_ok = true;
                 loop {
-                    if is_cancelled(cancel_flag, cancel_file) {
+                    if cancel_flag.load(Ordering::Relaxed) {
                         drop(out);
                         let _ = fs::remove_file(&part_path);
                         return Err("cancelled".to_string());
                     }
-                    match reader.read(&mut buf) {
+                    match reader.read(io_buf) {
                         Ok(0) => break,
                         Ok(n) => {
-                            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                            hasher.update(&buf[..n]);
-                            bytes_counter.fetch_add(n as u64, Ordering::Relaxed);
+                            let chunk = &io_buf[..n];
+                            out.write_all(chunk).map_err(|e| e.to_string())?;
+                            if let Some(ref mut h) = hasher {
+                                h.update(chunk);
+                            }
+                            local_bytes += n as u64;
+                            if local_bytes >= 65536 {
+                                bytes_counter.fetch_add(local_bytes, Ordering::Relaxed);
+                                local_bytes = 0;
+                            }
                         }
                         Err(e) => {
                             last_err = e.to_string();
@@ -165,15 +192,19 @@ fn download_one(
                         }
                     }
                 }
+                if local_bytes > 0 {
+                    bytes_counter.fetch_add(local_bytes, Ordering::Relaxed);
+                }
                 if !read_ok {
+                    drop(out);
                     let _ = fs::remove_file(&part_path);
                     continue;
                 }
-                let _ = out.flush();
+                out.flush().map_err(|e| e.to_string())?;
                 drop(out);
 
-                if let Some(expected) = item.sha1.as_ref().filter(|s| !s.is_empty()) {
-                    let actual: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+                if let (Some(expected), Some(h)) = (expected_sha1, hasher) {
+                    let actual = hex_encode(&h.finalize());
                     if !actual.eq_ignore_ascii_case(expected) {
                         let _ = fs::remove_file(&part_path);
                         last_err = format!("sha1 mismatch for {}", item.url);
@@ -248,7 +279,7 @@ fn cmd_download_batch(args: &[String]) {
             active_workers: 0,
             failed: 0,
         };
-        println!("{}", serde_json::to_string(&ev).unwrap());
+        println!("{}", serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string()));
         return;
     }
 
@@ -267,7 +298,7 @@ fn cmd_download_batch(args: &[String]) {
             .timeout_read(Duration::from_secs(30))
             .max_idle_connections(active_workers * 2)
             .max_idle_connections_per_host(active_workers)
-            .user_agent("ObsidianClient-RustCore/2.2.0")
+            .user_agent("ObsidianClient-RustCore/2.3.0")
             .build(),
     );
 
@@ -311,17 +342,18 @@ fn cmd_download_batch(args: &[String]) {
         let failed = Arc::clone(&failed);
         let bytes = Arc::clone(&bytes);
         let cancel_flag = Arc::clone(&cancel_flag);
-        let cancel_file = Arc::clone(&cancel_file);
         let agent = Arc::clone(&agent);
-        handles.push(thread::spawn(move || loop {
-            if is_cancelled(&cancel_flag, &cancel_file) {
-                break;
-            }
-            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-            if idx >= items.len() {
-                break;
-            }
-            match download_one(&agent, &items[idx], &bytes, &cancel_flag, &cancel_file) {
+        handles.push(thread::spawn(move || {
+            let mut io_buf = vec![0u8; 262144];
+            loop {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                if idx >= items.len() {
+                    break;
+                }
+                match download_one(&agent, &items[idx], &bytes, &cancel_flag, &mut io_buf) {
                 Ok(()) => {
                     completed.fetch_add(1, Ordering::Relaxed);
                 }
@@ -329,6 +361,7 @@ fn cmd_download_batch(args: &[String]) {
                 Err(_) => {
                     failed.fetch_add(1, Ordering::Relaxed);
                 }
+            }
             }
         }));
     }
@@ -350,7 +383,7 @@ fn cmd_download_batch(args: &[String]) {
         active_workers,
         failed: failed.load(Ordering::Relaxed),
     };
-    println!("{}", serde_json::to_string(&ev).unwrap());
+    println!("{}", serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string()));
     let _ = io::stdout().flush();
 }
 
@@ -551,8 +584,8 @@ fn cmd_ping_servers(args: &[String]) {
     for h in handles {
         let _ = h.join();
     }
-    let final_map = results.lock().unwrap();
-    println!("{}", serde_json::to_string(&*final_map).unwrap());
+    let final_map = results.lock().unwrap_or_else(|e| e.into_inner());
+    println!("{}", serde_json::to_string(&*final_map).unwrap_or_else(|_| "{}".to_string()));
 }
 
 fn extract_toml_field(txt: &str, key: &str) -> Option<String> {
@@ -719,7 +752,7 @@ fn cmd_scan_mods(args: &[String]) {
 
     let mut items: Vec<JarModInfo> = entries.iter().filter_map(|p| scan_one_jar(p)).collect();
     items.sort_by(|a, b| a.filename.to_lowercase().cmp(&b.filename.to_lowercase()));
-    println!("{}", serde_json::to_string(&items).unwrap());
+    println!("{}", serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string()));
 }
 
 
@@ -784,16 +817,16 @@ fn cmd_verify_files(args: &[String]) {
                 }
             }
             if !ok {
-                missing.lock().unwrap().push(idx);
+                missing.lock().unwrap_or_else(|e| e.into_inner()).push(idx);
             }
         }));
     }
     for h in handles {
         let _ = h.join();
     }
-    let mut out = missing_indices.lock().unwrap().clone();
+    let mut out = missing_indices.lock().unwrap_or_else(|e| e.into_inner()).clone();
     out.sort_unstable();
-    println!("{}", serde_json::to_string(&out).unwrap());
+    println!("{}", serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string()));
 }
 
 fn cmd_fetch_url(args: &[String]) {
@@ -820,7 +853,7 @@ fn cmd_fetch_url(args: &[String]) {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_millis(6000.min(timeout_ms)))
         .timeout_read(Duration::from_millis(timeout_ms))
-        .user_agent("ObsidianClient/2.2.0 (Rust-Core)")
+        .user_agent("ObsidianClient/2.3.0 (Rust-Core)")
         .build();
     match agent.get(&url).call() {
         Ok(resp) => {
@@ -854,8 +887,8 @@ fn hash_file_both(path: &Path) -> io::Result<(String, String, u64)> {
         h2.update(&buf[..n]);
         total += n as u64;
     }
-    let sha1: String = h1.finalize().iter().map(|b| format!("{:02x}", b)).collect();
-    let sha256: String = h2.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    let sha1: String = hex_encode(&h1.finalize());
+    let sha256: String = hex_encode(&h2.finalize());
     Ok((sha1, sha256, total))
 }
 
@@ -934,7 +967,7 @@ fn cmd_scan_packs(args: &[String]) {
         }
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    println!("{}", serde_json::to_string(&out).unwrap());
+    println!("{}", serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string()));
 }
 
 fn add_dir_to_zip(
@@ -1095,10 +1128,10 @@ fn cmd_hash_batch(args: &[String]) {
     for h in handles {
         let _ = h.join();
     }
-    let mut locked = results.lock().unwrap();
+    let mut locked = results.lock().unwrap_or_else(|e| e.into_inner());
     locked.sort_by_key(|(idx, _)| *idx);
     let ordered: Vec<&HashBatchEntry> = locked.iter().map(|(_, e)| e).collect();
-    println!("{}", serde_json::to_string(&ordered).unwrap());
+    println!("{}", serde_json::to_string(&ordered).unwrap_or_else(|_| "[]".to_string()));
 }
 
 fn is_zip_symlink(unix_mode: Option<u32>) -> bool {
@@ -1442,9 +1475,9 @@ fn cmd_scan_worlds(args: &[String]) {
     for h in handles {
         let _ = h.join();
     }
-    let mut worlds = out_arc.lock().unwrap();
+    let mut worlds = out_arc.lock().unwrap_or_else(|e| e.into_inner());
     worlds.sort_by(|a, b| b.mtime.cmp(&a.mtime));
-    println!("{}", serde_json::to_string(&*worlds).unwrap());
+    println!("{}", serde_json::to_string(&*worlds).unwrap_or_else(|_| "[]".to_string()));
 }
 
 fn cmd_dir_stats(args: &[String]) {
@@ -1620,7 +1653,7 @@ fn cmd_analyze_crash(args: &[String]) {
                 action_id,
                 action_label,
             };
-            println!("{}", serde_json::to_string(&diag).unwrap());
+            println!("{}", serde_json::to_string(&diag).unwrap_or_else(|_| "{}".to_string()));
             return;
         }
     }
@@ -1871,6 +1904,7 @@ fn cmd_system_info(_args: &[String]) {
     let os = env::consts::OS;
     let arch = env::consts::ARCH;
     let cpu_cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    #[allow(unused_mut)]
     let mut total_ram_mb: u64 = 0;
     #[cfg(target_os = "linux")]
     {
@@ -1966,11 +2000,1169 @@ fn cmd_prune_backups(args: &[String]) {
     println!("{}", serde_json::json!({ "removed": removed, "kept": kept }));
 }
 
+
+fn cmd_verify_dir(args: &[String]) {
+    let dir_arg = match args.first() {
+        Some(s) => s,
+        None => {
+            eprintln!("Usage: verify-dir <dir_path>");
+            std::process::exit(1);
+        }
+    };
+    let root = Path::new(dir_arg);
+    if !root.exists() {
+        println!("{}", serde_json::json!({"ok": false, "error": "Directory does not exist"}));
+        return;
+    }
+    let mut stack = vec![root.to_path_buf()];
+    let mut file_count: u64 = 0;
+    let mut dir_count: u64 = 0;
+    let mut total_bytes: u64 = 0;
+    let mut zero_byte_files: u64 = 0;
+    while let Some(cur) = stack.pop() {
+        if let Ok(entries) = fs::read_dir(&cur) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_dir() {
+                        dir_count += 1;
+                        stack.push(p);
+                    } else if meta.is_file() {
+                        file_count += 1;
+                        let sz = meta.len();
+                        total_bytes += sz;
+                        if sz == 0 {
+                            zero_byte_files += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let out = serde_json::json!({
+        "ok": true,
+        "path": root.to_string_lossy(),
+        "files": file_count,
+        "dirs": dir_count,
+        "total_bytes": total_bytes,
+        "zero_byte_files": zero_byte_files
+    });
+    println!("{}", out);
+}
+
+
+fn sha256_hex_and_size(path: &Path) -> io::Result<(String, u64)> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    let mut total: u64 = 0;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    Ok((hex_encode(&digest), total))
+}
+
+fn read_jar_mod_id_and_version(path: &Path) -> (String, String) {
+    let fallback_id = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .trim_end_matches(".disabled")
+        .trim_end_matches(".jar")
+        .to_lowercase();
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return (fallback_id, String::new()),
+    };
+    let mut archive = match zip::ZipArchive::new(file) {
+        Ok(a) => a,
+        Err(_) => return (fallback_id, String::new()),
+    };
+    for name in ["fabric.mod.json", "quilt.mod.json"] {
+        if let Ok(mut entry) = archive.by_name(name) {
+            let mut raw = String::new();
+            if entry.read_to_string(&mut raw).is_ok() {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let id = val
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| val.get("quilt_loader").and_then(|q| q.get("id")).and_then(|v| v.as_str()))
+                        .unwrap_or("")
+                        .trim()
+                        .to_lowercase();
+                    let ver = val
+                        .get("version")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| val.get("quilt_loader").and_then(|q| q.get("version")).and_then(|v| v.as_str()))
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if !id.is_empty() {
+                        return (id, ver);
+                    }
+                }
+            }
+        }
+    }
+    for name in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+        if let Ok(mut entry) = archive.by_name(name) {
+            let mut raw = String::new();
+            if entry.read_to_string(&mut raw).is_ok() {
+                if let Some(id) = extract_toml_field(&raw, "modId") {
+                    let ver = extract_toml_field(&raw, "version").unwrap_or_default();
+                    return (id.trim().to_lowercase(), ver);
+                }
+            }
+        }
+    }
+    (fallback_id, String::new())
+}
+
+fn cmd_dedup_mods(args: &[String]) {
+    let dir_arg = match args.first() {
+        Some(s) => s,
+        None => {
+            eprintln!("Usage: dedup-mods <mods_dir>");
+            std::process::exit(1);
+        }
+    };
+    let mods_dir = Path::new(dir_arg);
+    if !mods_dir.is_dir() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "scanned": 0,
+                "exact_duplicates": [],
+                "duplicate_mod_ids": [],
+                "conflicts": [],
+                "healthy": true
+            })
+        );
+        return;
+    }
+
+    let mut entries: Vec<PathBuf> = Vec::new();
+    if let Ok(rd) = fs::read_dir(mods_dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if !p.is_file() {
+                continue;
+            }
+            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let lower = fname.to_lowercase();
+            if lower.ends_with(".jar") || lower.ends_with(".jar.disabled") {
+                entries.push(p);
+            }
+        }
+    }
+    entries.sort();
+
+    let mut by_hash: HashMap<String, Vec<String>> = HashMap::new();
+    let mut by_mod_id: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
+    let mut active_ids: HashMap<String, String> = HashMap::new();
+
+    for p in &entries {
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let enabled = !fname.to_lowercase().ends_with(".disabled");
+        if let Ok((hex, _sz)) = sha256_hex_and_size(p) {
+            by_hash.entry(hex).or_default().push(fname.clone());
+        }
+        let (mod_id, version) = read_jar_mod_id_and_version(p);
+        if enabled && !mod_id.is_empty() {
+            active_ids.insert(mod_id.clone(), fname.clone());
+            by_mod_id.entry(mod_id).or_default().push(serde_json::json!({
+                "filename": fname,
+                "version": version
+            }));
+        }
+    }
+
+    let mut exact_duplicates: Vec<serde_json::Value> = Vec::new();
+    for (sha256, files) in by_hash {
+        if files.len() > 1 {
+            exact_duplicates.push(serde_json::json!({ "sha256": sha256, "files": files }));
+        }
+    }
+
+    let mut duplicate_mod_ids: Vec<serde_json::Value> = Vec::new();
+    for (mod_id, files) in by_mod_id {
+        if files.len() > 1 {
+            duplicate_mod_ids.push(serde_json::json!({ "mod_id": mod_id, "files": files }));
+        }
+    }
+
+    let known_conflicts: &[(&str, &str, &str)] = &[
+        ("sodium", "optifabric", "Sodium and OptiFabric conflict — remove OptiFabric for maximum FPS."),
+        ("sodium", "optifine", "Sodium and OptiFine cannot run together."),
+        ("iris", "optifabric", "Iris Shaders replaces OptiFine/OptiFabric."),
+        ("lithium", "canary", "Lithium and Canary patch the same server tick logic."),
+        ("lithium", "radium", "Lithium and Radium conflict on game tick optimizations."),
+        ("starlight", "phosphor", "Starlight and Phosphor both replace the lighting engine."),
+        ("immediatelyfast", "optifabric", "ImmediatelyFast is incompatible with OptiFabric."),
+        ("c2me", "threadtweak", "C2ME and ThreadTweak can cause chunk thread deadlocks."),
+    ];
+
+    let mut conflicts: Vec<serde_json::Value> = Vec::new();
+    for (a, b, reason) in known_conflicts {
+        if let (Some(fa), Some(fb)) = (active_ids.get(*a), active_ids.get(*b)) {
+            conflicts.push(serde_json::json!({
+                "mods": [a, b],
+                "files": [fa, fb],
+                "reason": reason
+            }));
+        }
+    }
+
+    let healthy = exact_duplicates.is_empty() && duplicate_mod_ids.is_empty() && conflicts.is_empty();
+    println!(
+        "{}",
+        serde_json::json!({
+            "scanned": entries.len(),
+            "exact_duplicates": exact_duplicates,
+            "duplicate_mod_ids": duplicate_mod_ids,
+            "conflicts": conflicts,
+            "healthy": healthy
+        })
+    );
+}
+
+fn cmd_search_logs(args: &[String]) {
+    let log_arg = match args.first() {
+        Some(s) => s,
+        None => {
+            eprintln!("Usage: search-logs <log_path> [query] [max_lines]");
+            std::process::exit(1);
+        }
+    };
+    let query = args.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
+    let max_lines: usize = args
+        .get(2)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(120)
+        .clamp(1, 1000);
+
+    let path = Path::new(log_arg);
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": false,
+                    "total_lines": 0,
+                    "error_count": 0,
+                    "warn_count": 0,
+                    "fatal_count": 0,
+                    "matches": [],
+                    "last_errors": []
+                })
+            );
+            return;
+        }
+    };
+
+    let reader = io::BufReader::new(file);
+    use std::io::BufRead;
+    let mut total_lines: u64 = 0;
+    let mut error_count: u64 = 0;
+    let mut warn_count: u64 = 0;
+    let mut fatal_count: u64 = 0;
+    let mut matches: std::collections::VecDeque<String> = std::collections::VecDeque::with_capacity(max_lines + 1);
+    let mut last_errors: std::collections::VecDeque<String> = std::collections::VecDeque::with_capacity(16);
+
+    for line_res in reader.lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(_) => continue,
+        };
+        total_lines += 1;
+        let upper = line.to_uppercase();
+        let is_fatal = upper.contains("FATAL") || upper.contains("EXCEPTION IN THREAD");
+        let is_err = upper.contains("/ERROR]") || upper.contains("[ERROR]") || upper.contains("CAUSED BY:");
+        let is_warn = upper.contains("/WARN]") || upper.contains("[WARN]");
+        if is_fatal {
+            fatal_count += 1;
+        }
+        if is_err {
+            error_count += 1;
+        }
+        if is_warn {
+            warn_count += 1;
+        }
+        if is_fatal || is_err {
+            if last_errors.len() >= 15 {
+                last_errors.pop_front();
+            }
+            last_errors.push_back(line.clone());
+        }
+        let matched = if query.is_empty() {
+            true
+        } else {
+            line.to_lowercase().contains(&query)
+        };
+        if matched {
+            if matches.len() >= max_lines {
+                matches.pop_front();
+            }
+            matches.push_back(line);
+        }
+    }
+
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": true,
+            "total_lines": total_lines,
+            "error_count": error_count,
+            "warn_count": warn_count,
+            "fatal_count": fatal_count,
+            "matches": matches.into_iter().collect::<Vec<_>>(),
+            "last_errors": last_errors.into_iter().collect::<Vec<_>>()
+        })
+    );
+}
+
+fn parse_sha256_manifest_for_file(manifest_text: &str, filename: &str) -> Option<String> {
+    let target = filename.to_lowercase();
+    for line in manifest_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let hash = match parts.next() {
+            Some(h) if h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) => h.to_lowercase(),
+            _ => continue,
+        };
+        if let Some(rest) = parts.next() {
+            let clean = rest.trim_start_matches('*').trim_start_matches("./");
+            let base = Path::new(clean)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(clean)
+                .to_lowercase();
+            if base == target {
+                return Some(hash);
+            }
+        }
+    }
+    None
+}
+
+fn cmd_sha256_verify(args: &[String]) {
+    if args.len() < 2 {
+        eprintln!("Usage: sha256-verify <file_path> <expected_sha256_or_sums_file>");
+        std::process::exit(1);
+    }
+    let file_path = Path::new(&args[0]);
+    let expected_arg = &args[1];
+    let fname = file_path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+
+    let expected = if Path::new(expected_arg).is_file() {
+        match fs::read_to_string(expected_arg) {
+            Ok(txt) => parse_sha256_manifest_for_file(&txt, fname).unwrap_or_default(),
+            Err(_) => String::new(),
+        }
+    } else {
+        expected_arg.trim().to_lowercase()
+    };
+
+    match sha256_hex_and_size(file_path) {
+        Ok((actual, bytes)) => {
+            let ok = !expected.is_empty() && actual == expected;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": ok,
+                    "actual": actual,
+                    "expected": expected,
+                    "bytes": bytes
+                })
+            );
+        }
+        Err(err) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": false,
+                    "error": err.to_string(),
+                    "actual": "",
+                    "expected": expected,
+                    "bytes": 0
+                })
+            );
+        }
+    }
+}
+
+fn dir_size_quick(root: &Path) -> u64 {
+    let mut total: u64 = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        if let Ok(rd) = fs::read_dir(&cur) {
+            for ent in rd.flatten() {
+                if let Ok(meta) = ent.metadata() {
+                    if meta.is_dir() {
+                        stack.push(ent.path());
+                    } else if meta.is_file() {
+                        total += meta.len();
+                    }
+                }
+            }
+        }
+    }
+    total
+}
+
+fn cmd_scan_instances(args: &[String]) {
+    let dir_arg = match args.first() {
+        Some(s) => s,
+        None => {
+            eprintln!("Usage: scan-instances <instances_dir>");
+            std::process::exit(1);
+        }
+    };
+    let root = Path::new(dir_arg);
+    if !root.is_dir() {
+        println!("{}", serde_json::json!({ "instances": [] }));
+        return;
+    }
+
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    if let Ok(rd) = fs::read_dir(root) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                subdirs.push(p);
+            }
+        }
+    }
+    subdirs.sort();
+
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    for inst_dir in subdirs {
+        let name = inst_dir.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let total_bytes = dir_size_quick(&inst_dir);
+        let mut mods_enabled: u64 = 0;
+        let mut mods_disabled: u64 = 0;
+        if let Ok(rd) = fs::read_dir(inst_dir.join("mods")) {
+            for ent in rd.flatten() {
+                if ent.path().is_file() {
+                    let f = ent.file_name().to_string_lossy().to_lowercase();
+                    if f.ends_with(".jar") {
+                        mods_enabled += 1;
+                    } else if f.ends_with(".jar.disabled") {
+                        mods_disabled += 1;
+                    }
+                }
+            }
+        }
+        let worlds_count: u64 = fs::read_dir(inst_dir.join("saves"))
+            .map(|rd| rd.flatten().filter(|e| e.path().is_dir()).count() as u64)
+            .unwrap_or(0);
+        let screenshots_count: u64 = fs::read_dir(inst_dir.join("screenshots"))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().is_file() && e.file_name().to_string_lossy().to_lowercase().ends_with(".png"))
+                    .count() as u64
+            })
+            .unwrap_or(0);
+        let has_options = inst_dir.join("options.txt").is_file();
+        let has_crash_reports = fs::read_dir(inst_dir.join("crash-reports"))
+            .map(|mut rd| rd.next().is_some())
+            .unwrap_or(false);
+        out.push(serde_json::json!({
+            "name": name,
+            "path": inst_dir.to_string_lossy(),
+            "total_bytes": total_bytes,
+            "size_mb": ((total_bytes as f64) / (1024.0 * 1024.0) * 100.0).round() / 100.0,
+            "mods_enabled": mods_enabled,
+            "mods_disabled": mods_disabled,
+            "worlds_count": worlds_count,
+            "screenshots_count": screenshots_count,
+            "has_options": has_options,
+            "has_crash_reports": has_crash_reports
+        }));
+    }
+    println!("{}", serde_json::json!({ "instances": out }));
+}
+
+struct NbtCursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> NbtCursor<'a> {
+    fn read_u8(&mut self) -> Option<u8> {
+        let b = *self.data.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+    fn read_u16(&mut self) -> Option<u16> {
+        let slice = self.data.get(self.pos..self.pos + 2)?;
+        self.pos += 2;
+        Some(u16::from_be_bytes([slice[0], slice[1]]))
+    }
+    fn read_i32(&mut self) -> Option<i32> {
+        let slice = self.data.get(self.pos..self.pos + 4)?;
+        self.pos += 4;
+        Some(i32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    }
+    fn read_string(&mut self) -> Option<String> {
+        let len = self.read_u16()? as usize;
+        let slice = self.data.get(self.pos..self.pos + len)?;
+        self.pos += len;
+        Some(String::from_utf8_lossy(slice).into_owned())
+    }
+    fn skip(&mut self, n: usize) -> Option<()> {
+        if self.pos.checked_add(n)? > self.data.len() {
+            return None;
+        }
+        self.pos += n;
+        Some(())
+    }
+    fn skip_payload(&mut self, tag_type: u8, depth: usize) -> Option<()> {
+        if depth > 32 {
+            return None;
+        }
+        match tag_type {
+            0 => Some(()),
+            1 => self.skip(1),
+            2 => self.skip(2),
+            3 | 5 => self.skip(4),
+            4 | 6 => self.skip(8),
+            7 => {
+                let n = self.read_i32()?;
+                if n < 0 { return None; }
+                self.skip(n as usize)
+            }
+            8 => {
+                let _ = self.read_string()?;
+                Some(())
+            }
+            9 => {
+                let elem_type = self.read_u8()?;
+                let count = self.read_i32()?;
+                if count < 0 || count > 65536 { return None; }
+                for _ in 0..count {
+                    self.skip_payload(elem_type, depth + 1)?;
+                }
+                Some(())
+            }
+            10 => {
+                loop {
+                    let t = self.read_u8()?;
+                    if t == 0 {
+                        break;
+                    }
+                    let _ = self.read_string()?;
+                    self.skip_payload(t, depth + 1)?;
+                }
+                Some(())
+            }
+            11 => {
+                let n = self.read_i32()?;
+                if n < 0 { return None; }
+                self.skip((n as usize).checked_mul(4)?)
+            }
+            12 => {
+                let n = self.read_i32()?;
+                if n < 0 { return None; }
+                self.skip((n as usize).checked_mul(8)?)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn parse_servers_dat_bytes(data: &[u8]) -> Vec<serde_json::Value> {
+    let mut cur = NbtCursor { data, pos: 0 };
+    let mut servers = Vec::new();
+    if cur.read_u8() != Some(10) {
+        return servers;
+    }
+    if cur.read_string().is_none() {
+        return servers;
+    }
+    while let Some(tag_type) = cur.read_u8() {
+        if tag_type == 0 {
+            break;
+        }
+        let name = match cur.read_string() {
+            Some(n) => n,
+            None => break,
+        };
+        if tag_type == 9 && name == "servers" {
+            let elem_type = match cur.read_u8() {
+                Some(t) => t,
+                None => break,
+            };
+            let count = match cur.read_i32() {
+                Some(c) if c >= 0 && c <= 4096 => c,
+                _ => break,
+            };
+            if elem_type == 10 {
+                for _ in 0..count {
+                    let mut srv_name = String::new();
+                    let mut srv_ip = String::new();
+                    let mut accept_textures: Option<bool> = None;
+                    let mut has_icon = false;
+                    while let Some(ft) = cur.read_u8() {
+                        if ft == 0 {
+                            break;
+                        }
+                        let fnm = match cur.read_string() {
+                            Some(s) => s,
+                            None => return servers,
+                        };
+                        match (ft, fnm.as_str()) {
+                            (8, "name") => {
+                                if let Some(v) = cur.read_string() { srv_name = v; } else { return servers; }
+                            }
+                            (8, "ip") => {
+                                if let Some(v) = cur.read_string() { srv_ip = v; } else { return servers; }
+                            }
+                            (8, "icon") => {
+                                if let Some(v) = cur.read_string() { has_icon = !v.is_empty(); } else { return servers; }
+                            }
+                            (1, "acceptTextures") => {
+                                if let Some(v) = cur.read_u8() { accept_textures = Some(v != 0); } else { return servers; }
+                            }
+                            _ => {
+                                if cur.skip_payload(ft, 1).is_none() {
+                                    return servers;
+                                }
+                            }
+                        }
+                    }
+                    if !srv_ip.trim().is_empty() {
+                        servers.push(serde_json::json!({
+                            "name": if srv_name.is_empty() { srv_ip.clone() } else { srv_name },
+                            "ip": srv_ip,
+                            "accept_textures": accept_textures,
+                            "has_icon": has_icon
+                        }));
+                    }
+                }
+            } else {
+                for _ in 0..count {
+                    if cur.skip_payload(elem_type, 1).is_none() {
+                        break;
+                    }
+                }
+            }
+        } else if cur.skip_payload(tag_type, 1).is_none() {
+            break;
+        }
+    }
+    servers
+}
+
+fn cmd_parse_servers_dat(args: &[String]) {
+    let path_arg = match args.first() {
+        Some(s) => s,
+        None => {
+            eprintln!("Usage: parse-servers-dat <servers_dat_path>");
+            std::process::exit(1);
+        }
+    };
+    let bytes = match fs::read(path_arg) {
+        Ok(b) => b,
+        Err(_) => {
+            println!("{}", serde_json::json!({ "ok": false, "servers": [] }));
+            return;
+        }
+    };
+    let servers = parse_servers_dat_bytes(&bytes);
+    println!("{}", serde_json::json!({ "ok": true, "servers": servers }));
+}
+
+
+fn detect_gpu_native() -> serde_json::Value {
+    #[allow(unused_mut, unused_assignments)]
+    let mut name = String::from("Unknown GPU");
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(rd) = fs::read_dir("/proc/driver/nvidia/gpus") {
+            for ent in rd.flatten() {
+                let inf = ent.path().join("information");
+                if let Ok(txt) = fs::read_to_string(inf) {
+                    for line in txt.lines() {
+                        if let Some(rest) = line.strip_prefix("Model:") {
+                            let trimmed = rest.trim();
+                            if !trimmed.is_empty() {
+                                name = trimmed.to_string();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if name == "Unknown GPU" {
+            if let Ok(rd) = fs::read_dir("/sys/class/drm") {
+                for ent in rd.flatten() {
+                    let fname = ent.file_name().to_string_lossy().to_string();
+                    if fname.starts_with("card") && !fname.contains('-') {
+                        let vpath = ent.path().join("device/vendor");
+                        if let Ok(vid) = fs::read_to_string(vpath) {
+                            match vid.trim().to_lowercase().as_str() {
+                                "0x10de" => { name = "NVIDIA GPU".to_string(); break; }
+                                "0x1002" => { name = "AMD Radeon GPU".to_string(); break; }
+                                "0x8086" => { name = "Intel Graphics".to_string(); break; }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if env::consts::ARCH == "aarch64" {
+            name = "Apple Silicon GPU".to_string();
+        } else {
+            name = "macOS GPU".to_string();
+        }
+    }
+    let low = name.to_lowercase();
+    let vendor = if low.contains("nvidia") || low.contains("geforce") || low.contains("rtx") || low.contains("gtx") {
+        "nvidia"
+    } else if low.contains("amd") || low.contains("radeon") || low.contains("vega") {
+        "amd"
+    } else if low.contains("intel") || low.contains("uhd") || low.contains("iris") || low.contains("arc") {
+        "intel"
+    } else if low.contains("apple") {
+        "apple"
+    } else {
+        "unknown"
+    };
+    let supports_nvidium = vendor == "nvidia"
+        && (low.contains("rtx") || low.contains("1650") || low.contains("1660") || low.contains("gtx 16"));
+    let gpu_class = if vendor == "nvidia" && low.contains("rtx") {
+        "dedicated_high"
+    } else if vendor == "amd" && (low.contains("rx 67") || low.contains("rx 68") || low.contains("rx 69") || low.contains("rx 77") || low.contains("rx 78") || low.contains("rx 79")) {
+        "dedicated_high"
+    } else if vendor == "nvidia" || (vendor == "amd" && low.contains("rx ")) || (vendor == "intel" && low.contains("arc")) {
+        "dedicated_mid"
+    } else if vendor == "apple" || low.contains("iris xe") || low.contains("680m") || low.contains("780m") {
+        "integrated_modern"
+    } else {
+        "integrated_weak"
+    };
+    let recommends_vulkan = (vendor == "amd" || vendor == "intel") && gpu_class != "dedicated_high";
+    serde_json::json!({
+        "name": name,
+        "vendor": vendor,
+        "gpu_class": gpu_class,
+        "supports_nvidium": supports_nvidium,
+        "recommends_vulkan": recommends_vulkan
+    })
+}
+
+fn cmd_detect_gpu(_args: &[String]) {
+    println!("{}", detect_gpu_native());
+}
+
+fn cmd_read_options(args: &[String]) {
+    let opt_arg = match args.first() {
+        Some(s) => s,
+        None => {
+            eprintln!("Usage: read-options <options_txt_path>");
+            std::process::exit(1);
+        }
+    };
+    let mut map = serde_json::Map::new();
+    let txt = match fs::read_to_string(opt_arg) {
+        Ok(s) => s,
+        Err(_) => {
+            println!("{}", serde_json::json!({ "ok": false, "options": {} }));
+            return;
+        }
+    };
+    for line in txt.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            if !key.is_empty() {
+                map.insert(key.to_string(), serde_json::Value::String(v.trim().to_string()));
+            }
+        }
+    }
+    println!("{}", serde_json::json!({ "ok": true, "count": map.len(), "options": map }));
+}
+
+fn cmd_audit_assets(args: &[String]) {
+    if args.len() < 2 {
+        eprintln!("Usage: audit-assets <index_json_path> <objects_dir> [verify_sha1]");
+        std::process::exit(1);
+    }
+    let idx_path = Path::new(&args[0]);
+    let obj_dir = Path::new(&args[1]);
+    let check_sha1 = args.get(2).map(|s| s == "1" || s == "true").unwrap_or(false);
+
+    let raw = match fs::read_to_string(idx_path) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("{}", serde_json::json!({ "ok": false, "error": e.to_string() }));
+            return;
+        }
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            println!("{}", serde_json::json!({ "ok": false, "error": e.to_string() }));
+            return;
+        }
+    };
+    let objects = match parsed.get("objects").and_then(|v| v.as_object()) {
+        Some(o) => o,
+        None => {
+            println!("{}", serde_json::json!({ "ok": false, "error": "Missing objects map" }));
+            return;
+        }
+    };
+
+    let mut total: u64 = 0;
+    let mut valid: u64 = 0;
+    let mut missing: Vec<String> = Vec::new();
+    let mut corrupted: Vec<String> = Vec::new();
+
+    for (_asset_name, entry) in objects {
+        total += 1;
+        let hash = match entry.get("hash").and_then(|v| v.as_str()) {
+            Some(h) if h.len() >= 2 => h,
+            _ => continue,
+        };
+        let exp_size = entry.get("size").and_then(|v| v.as_u64());
+        let p = obj_dir.join(&hash[..2]).join(hash);
+        match fs::metadata(&p) {
+            Ok(meta) if meta.is_file() => {
+                let size_ok = exp_size.map(|es| meta.len() == es).unwrap_or(true);
+                if !size_ok {
+                    corrupted.push(hash.to_string());
+                } else if check_sha1 {
+                    match sha1_hex(&p) {
+                        Ok(actual) if actual.eq_ignore_ascii_case(hash) => valid += 1,
+                        _ => corrupted.push(hash.to_string()),
+                    }
+                } else {
+                    valid += 1;
+                }
+            }
+            _ => missing.push(hash.to_string()),
+        }
+    }
+
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": missing.is_empty() && corrupted.is_empty(),
+            "total": total,
+            "valid": valid,
+            "missing_count": missing.len(),
+            "corrupted_count": corrupted.len(),
+            "missing": missing.into_iter().take(200).collect::<Vec<_>>(),
+            "corrupted": corrupted.into_iter().take(200).collect::<Vec<_>>()
+        })
+    );
+}
+
+fn cmd_parse_mrpack(args: &[String]) {
+    let pack_arg = match args.first() {
+        Some(s) => s,
+        None => {
+            eprintln!("Usage: parse-mrpack <mrpack_path> [extract_overrides_dest]");
+            std::process::exit(1);
+        }
+    };
+    let dest_opt = args.get(1).map(PathBuf::from);
+    let file = match File::open(pack_arg) {
+        Ok(f) => f,
+        Err(e) => {
+            println!("{}", serde_json::json!({ "ok": false, "error": e.to_string() }));
+            return;
+        }
+    };
+    let mut archive = match zip::ZipArchive::new(file) {
+        Ok(a) => a,
+        Err(e) => {
+            println!("{}", serde_json::json!({ "ok": false, "error": e.to_string() }));
+            return;
+        }
+    };
+    let index_val: serde_json::Value = match archive.by_name("modrinth.index.json") {
+        Ok(mut f) => {
+            let mut raw = String::new();
+            if f.read_to_string(&mut raw).is_ok() {
+                serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}))
+            } else {
+                serde_json::json!({})
+            }
+        }
+        Err(_) => {
+            println!("{}", serde_json::json!({ "ok": false, "error": "modrinth.index.json not found" }));
+            return;
+        }
+    };
+
+    let mut extracted_overrides: u64 = 0;
+    if let Some(dest_root) = dest_opt {
+        let _ = fs::create_dir_all(&dest_root);
+        for i in 0..archive.len() {
+            if let Ok(mut entry) = archive.by_index(i) {
+                if entry.is_dir() || is_zip_symlink(entry.unix_mode()) {
+                    continue;
+                }
+                let ename = entry.name().to_string();
+                let rel = if let Some(r) = ename.strip_prefix("overrides/") {
+                    r
+                } else if let Some(r) = ename.strip_prefix("client-overrides/") {
+                    r
+                } else {
+                    continue;
+                };
+                if validate_safe_rel_path(rel).is_err() {
+                    continue;
+                }
+                let out_path = dest_root.join(rel);
+                if let Some(parent) = out_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Ok(mut out_f) = File::create(&out_path) {
+                    if io::copy(&mut entry, &mut out_f).is_ok() {
+                        extracted_overrides += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let files_count = index_val
+        .get("files")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": true,
+            "name": index_val.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            "version_id": index_val.get("versionId").and_then(|v| v.as_str()).unwrap_or(""),
+            "dependencies": index_val.get("dependencies").cloned().unwrap_or_else(|| serde_json::json!({})),
+            "files_count": files_count,
+            "extracted_overrides": extracted_overrides
+        })
+    );
+}
+
+fn cmd_bench_disk(args: &[String]) {
+    let dir_arg = args.first().map(PathBuf::from).unwrap_or_else(env::temp_dir);
+    let _ = fs::create_dir_all(&dir_arg);
+    let probe = dir_arg.join(".obsidian_disk_bench.tmp");
+    let block = vec![0xA5u8; 65536];
+    let total_bytes: u64 = 4 * 1024 * 1024;
+    let t0 = Instant::now();
+    let write_ok = match File::create(&probe) {
+        Ok(mut f) => {
+            let mut ok = true;
+            for _ in 0..(total_bytes / 65536) {
+                if f.write_all(&block).is_err() {
+                    ok = false;
+                    break;
+                }
+            }
+            let _ = f.flush();
+            ok
+        }
+        Err(_) => false,
+    };
+    let write_secs = t0.elapsed().as_secs_f64().max(0.0001);
+    let write_mb_s = ((total_bytes as f64) / (1024.0 * 1024.0)) / write_secs;
+
+    let t1 = Instant::now();
+    let mut read_buf = [0u8; 65536];
+    let mut read_bytes: u64 = 0;
+    if let Ok(mut f) = File::open(&probe) {
+        while let Ok(n) = f.read(&mut read_buf) {
+            if n == 0 { break; }
+            read_bytes += n as u64;
+        }
+    }
+    let read_secs = t1.elapsed().as_secs_f64().max(0.0001);
+    let read_mb_s = ((read_bytes as f64) / (1024.0 * 1024.0)) / read_secs;
+    let _ = fs::remove_file(&probe);
+
+    let storage_class = if write_mb_s >= 500.0 {
+        "nvme"
+    } else if write_mb_s >= 120.0 {
+        "ssd"
+    } else {
+        "hdd"
+    };
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": write_ok,
+            "write_mb_s": (write_mb_s * 10.0).round() / 10.0,
+            "read_mb_s": (read_mb_s * 10.0).round() / 10.0,
+            "storage_class": storage_class
+        })
+    );
+}
+
+fn collect_rel_sizes(root: &Path) -> HashMap<String, u64> {
+    let mut map = HashMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        if let Ok(rd) = fs::read_dir(&cur) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if let Ok(meta) = ent.metadata() {
+                    if meta.is_dir() {
+                        stack.push(p);
+                    } else if meta.is_file() {
+                        if let Ok(rel) = p.strip_prefix(root) {
+                            map.insert(rel.to_string_lossy().replace('\\', "/"), meta.len());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn cmd_diff_dirs(args: &[String]) {
+    if args.len() < 2 {
+        eprintln!("Usage: diff-dirs <dir_a> <dir_b>");
+        std::process::exit(1);
+    }
+    let a = collect_rel_sizes(Path::new(&args[0]));
+    let b = collect_rel_sizes(Path::new(&args[1]));
+    let mut added: Vec<String> = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
+    let mut modified: Vec<String> = Vec::new();
+    let mut unchanged: u64 = 0;
+
+    for (k, sz_b) in &b {
+        match a.get(k) {
+            None => added.push(k.clone()),
+            Some(sz_a) if sz_a != sz_b => modified.push(k.clone()),
+            _ => unchanged += 1,
+        }
+    }
+    for k in a.keys() {
+        if !b.contains_key(k) {
+            removed.push(k.clone());
+        }
+    }
+    added.sort();
+    removed.sort();
+    modified.sort();
+    println!(
+        "{}",
+        serde_json::json!({
+            "added": added,
+            "removed": removed,
+            "modified": modified,
+            "unchanged": unchanged
+        })
+    );
+}
+
+fn cmd_scan_saves_size(args: &[String]) {
+    let dir_arg = match args.first() {
+        Some(s) => s,
+        None => {
+            eprintln!("Usage: scan-saves-size <saves_dir>");
+            std::process::exit(1);
+        }
+    };
+    let root = Path::new(dir_arg);
+    let mut worlds: Vec<serde_json::Value> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    if let Ok(rd) = fs::read_dir(root) {
+        let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        for wd in dirs {
+            let wname = wd.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let sz = dir_size_quick(&wd);
+            total_bytes += sz;
+            let region_files = fs::read_dir(wd.join("region"))
+                .map(|r| r.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".mca")).count() as u64)
+                .unwrap_or(0);
+            worlds.push(serde_json::json!({
+                "name": wname,
+                "bytes": sz,
+                "size_mb": ((sz as f64) / (1024.0 * 1024.0) * 100.0).round() / 100.0,
+                "region_files": region_files
+            }));
+        }
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "total_bytes": total_bytes,
+            "total_mb": ((total_bytes as f64) / (1024.0 * 1024.0) * 100.0).round() / 100.0,
+            "worlds": worlds
+        })
+    );
+}
+
+fn cmd_batch_exec(args: &[String]) {
+    let raw = if let Some(first) = args.first() {
+        first.clone()
+    } else {
+        let mut buf = String::new();
+        let _ = io::stdin().read_to_string(&mut buf);
+        buf
+    };
+    let tasks: Vec<serde_json::Value> = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => {
+            println!("{}", serde_json::json!({ "ok": false, "results": [] }));
+            return;
+        }
+    };
+    let mut results: Vec<serde_json::Value> = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        let cmd = task.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+        match cmd {
+            "detect-gpu" => results.push(detect_gpu_native()),
+            "version" => results.push(serde_json::json!({"name": "obsidian-core", "version": "2.3.0", "engine": "rust"})),
+            "read-options" => {
+                let p = task.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                let mut map = serde_json::Map::new();
+                if let Ok(txt) = fs::read_to_string(p) {
+                    for line in txt.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            let key = k.trim();
+                            if !key.is_empty() {
+                                map.insert(key.to_string(), serde_json::Value::String(v.trim().to_string()));
+                            }
+                        }
+                    }
+                }
+                results.push(serde_json::json!({"ok": !map.is_empty(), "options": map}));
+            }
+            _ => results.push(serde_json::json!({"ok": false, "error": format!("Unsupported batch cmd: {}", cmd)})),
+        }
+    }
+    println!("{}", serde_json::json!({ "ok": true, "results": results }));
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("version") => {
-            println!(r#"{{"name":"obsidian-core","version":"2.2.0","engine":"rust","capabilities":["download-batch","ping-servers","scan-mods","verify-files","fetch-url","hash-file","hash-batch","scan-packs","scan-worlds","archive-dir","safe-extract-zip","extract-natives","dir-stats","analyze-crash","clean-cache","scan-screenshots","tune-options","system-info","check-java-installs","prune-backups"]}}"#);
+            println!(r#"{{"name":"obsidian-core","version":"2.3.0","engine":"rust","capabilities":["download-batch","ping-servers","scan-mods","verify-files","fetch-url","hash-file","hash-batch","scan-packs","scan-worlds","archive-dir","safe-extract-zip","extract-natives","dir-stats","analyze-crash","clean-cache","scan-screenshots","tune-options","system-info","check-java-installs","prune-backups","verify-dir","dedup-mods","search-logs","sha256-verify","scan-instances","parse-servers-dat","detect-gpu","read-options","audit-assets","parse-mrpack","bench-disk","diff-dirs","scan-saves-size","batch-exec","build-jvm-args","hardware-profile","tune-mod-configs","resolve-version","modrinth-search","modrinth-resolve-batch","build-diagnostics","ui-rank-palette","ui-filter-versions","ui-filter-mods","ui-format-console","ui-format-stats"]}}"#);
         }
         Some("download-batch") => cmd_download_batch(&args[1..]),
         Some("ping-servers") => cmd_ping_servers(&args[1..]),
@@ -1992,8 +3184,34 @@ fn main() {
         Some("system-info") => cmd_system_info(&args[1..]),
         Some("check-java-installs") => cmd_check_java_installs(&args[1..]),
         Some("prune-backups") => cmd_prune_backups(&args[1..]),
+        Some("verify-dir") => cmd_verify_dir(&args[1..]),
+        Some("dedup-mods") => cmd_dedup_mods(&args[1..]),
+        Some("search-logs") => cmd_search_logs(&args[1..]),
+        Some("sha256-verify") => cmd_sha256_verify(&args[1..]),
+        Some("scan-instances") => cmd_scan_instances(&args[1..]),
+        Some("parse-servers-dat") => cmd_parse_servers_dat(&args[1..]),
+        Some("detect-gpu") => cmd_detect_gpu(&args[1..]),
+        Some("read-options") => cmd_read_options(&args[1..]),
+        Some("audit-assets") => cmd_audit_assets(&args[1..]),
+        Some("parse-mrpack") => cmd_parse_mrpack(&args[1..]),
+        Some("bench-disk") => cmd_bench_disk(&args[1..]),
+        Some("diff-dirs") => cmd_diff_dirs(&args[1..]),
+        Some("scan-saves-size") => cmd_scan_saves_size(&args[1..]),
+        Some("batch-exec") => cmd_batch_exec(&args[1..]),
+        Some("build-jvm-args") => jvm_engine::cmd_build_jvm_args(&args[1..]),
+        Some("hardware-profile") => hardware_engine::cmd_hardware_profile(&args[1..]),
+        Some("tune-mod-configs") => mod_configs::cmd_tune_mod_configs(&args[1..]),
+        Some("resolve-version") => mc_resolver::cmd_resolve_version(&args[1..]),
+        Some("modrinth-search") => api_client::cmd_modrinth_search(&args[1..]),
+        Some("modrinth-resolve-batch") => api_client::cmd_modrinth_resolve_batch(&args[1..]),
+        Some("build-diagnostics") => diagnostics_engine::cmd_build_diagnostics(&args[1..]),
+        Some("ui-rank-palette") => ui_engine::cmd_ui_rank_palette(&args[1..]),
+        Some("ui-filter-versions") => ui_engine::cmd_ui_filter_versions(&args[1..]),
+        Some("ui-filter-mods") => ui_engine::cmd_ui_filter_mods(&args[1..]),
+        Some("ui-format-console") => ui_engine::cmd_ui_format_console(&args[1..]),
+        Some("ui-format-stats") => ui_engine::cmd_ui_format_stats(&args[1..]),
         _ => {
-            eprintln!("Usage: obsidian-core <version|download-batch|ping-servers|scan-mods|verify-files|fetch-url|hash-file|hash-batch|scan-packs|scan-worlds|archive-dir|safe-extract-zip|extract-natives|dir-stats|analyze-crash|clean-cache|scan-screenshots|tune-options>");
+            eprintln!("Usage: obsidian-core <version|download-batch|ping-servers|scan-mods|verify-files|fetch-url|hash-file|hash-batch|scan-packs|scan-worlds|archive-dir|safe-extract-zip|extract-natives|dir-stats|analyze-crash|clean-cache|scan-screenshots|tune-options|system-info|check-java-installs|prune-backups|verify-dir|dedup-mods|search-logs|sha256-verify|scan-instances|parse-servers-dat>");
             std::process::exit(1);
         }
     }
@@ -2053,5 +3271,48 @@ mod tests {
         assert_eq!(extract_toml_field(toml, "modId"), Some("sodium".to_string()));
         assert_eq!(extract_toml_field(toml, "version"), Some("0.6.0".to_string()));
         assert_eq!(extract_toml_field(toml, "missing"), None);
+    }
+
+    #[test]
+    fn test_parse_sha256_manifest_for_file() {
+        let digest = "a".repeat(64);
+        let manifest = format!("{}  ObsidianClient-Setup-2.3.0.exe\n", digest);
+        assert_eq!(
+            parse_sha256_manifest_for_file(&manifest, "ObsidianClient-Setup-2.3.0.exe"),
+            Some(digest)
+        );
+        assert_eq!(parse_sha256_manifest_for_file(&manifest, "other.exe"), None);
+    }
+
+    #[test]
+    fn test_parse_servers_dat_bytes_valid_and_truncated() {
+        let mut buf: Vec<u8> = Vec::new();
+        buf.push(10);
+        buf.extend_from_slice(&0u16.to_be_bytes());
+        buf.push(9);
+        buf.extend_from_slice(&7u16.to_be_bytes());
+        buf.extend_from_slice(b"servers");
+        buf.push(10);
+        buf.extend_from_slice(&1i32.to_be_bytes());
+        buf.push(8);
+        buf.extend_from_slice(&4u16.to_be_bytes());
+        buf.extend_from_slice(b"name");
+        buf.extend_from_slice(&7u16.to_be_bytes());
+        buf.extend_from_slice(b"Hypixel");
+        buf.push(8);
+        buf.extend_from_slice(&2u16.to_be_bytes());
+        buf.extend_from_slice(b"ip");
+        buf.extend_from_slice(&14u16.to_be_bytes());
+        buf.extend_from_slice(b"mc.hypixel.net");
+        buf.push(0);
+        buf.push(0);
+
+        let parsed = parse_servers_dat_bytes(&buf);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0]["ip"], "mc.hypixel.net");
+        assert_eq!(parsed[0]["name"], "Hypixel");
+
+        assert!(parse_servers_dat_bytes(&[10, 0, 0, 9]).is_empty());
+        assert!(parse_servers_dat_bytes(&[]).is_empty());
     }
 }

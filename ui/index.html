@@ -16,7 +16,7 @@
         <img src="icons/obsidian-logo.png" alt="Obsidian Client" />
       </div>
       <div class="splash-title">OBSIDIAN CLIENT</div>
-      <div class="splash-sub">OBSIDIAN CLIENT • v2.2</div>
+      <div class="splash-sub">OBSIDIAN CLIENT • v2.3</div>
       <div class="splash-bar"><div class="splash-bar-fill"></div></div>
     </div>
   </div>
@@ -31,16 +31,16 @@
     <!-- SLEEK FLOATING ICON-FIRST DOCK (Lunar / Silent Gaming Client Style) -->
     <aside class="obsidian-rail collapsed" id="obsidian-rail">
       <div class="rail-header">
-        <button class="rail-brand" onclick="switchTab('play')" title="Obsidian Client v2.2">
+        <button class="rail-brand" onclick="switchTab('play')" title="Obsidian Client v2.3">
           <div class="brand-emblem">
             <img src="icons/obsidian.svg" alt="Obsidian Client" />
           </div>
           <div class="brand-copy">
             <div class="brand-title-row">
               <span class="brand-title" data-i18n="app_name">Obsidian Client</span>
-              <span class="version-chip">v2.2</span>
+              <span class="version-chip">v2.3</span>
             </div>
-            <div class="brand-sub">v2.2</div>
+            <div class="brand-sub">v2.3</div>
           </div>
         </button>
       </div>
@@ -55,13 +55,13 @@
           <img src="icons/servers.svg" alt="" />
           <span class="rail-label" data-i18n="nav_servers">Servers</span>
         </button>
-        <button hidden aria-hidden="true" class="rail-btn" data-tab="shiftgui" data-tooltip="Shift GUI" title="Shift GUI">
-          <img src="icons/shiftgui.svg" alt="" />
-          <span class="rail-label" data-i18n="nav_shiftgui">Shift GUI</span>
-        </button>
         <button class="rail-btn" data-tab="boost" data-tooltip="Boost & Mods" title="Boost &amp; Mods">
           <img src="icons/boost.svg" alt="" />
           <span class="rail-label" data-i18n="nav_boost">Boost &amp; Mods</span>
+        </button>
+        <button class="rail-btn" data-tab="mods" data-tooltip="Mods" title="Mods">
+          <img src="icons/mods.svg" alt="" />
+          <span class="rail-label" data-i18n="nav_mods">Mods</span>
         </button>
         <button class="rail-btn" data-tab="modpacks" data-tooltip="Modpacks" title="Modpacks">
           <img src="icons/modpacks.svg" alt="" />
@@ -204,7 +204,7 @@
                     <div class="hero-top-row">
                       <div class="hero-greeting">
                         <div class="hero-badges">
-                          <span class="pill-tag accent-pill" id="hero-source-badge">VANILLA</span>
+                          <span class="pill-tag accent-pill" id="hero-source-badge">FABRIC</span>
                           <span class="pill-tag glow-pill" id="hero-opt-badge">OBSIDIAN BOOST</span>
                         </div>
                         <h2 class="hero-title" id="hero-title">Obsidian Default</h2>
@@ -225,6 +225,14 @@
                       <button class="hero-tool-btn hero-tool-hyperdrive" id="btn-hero-hyperdrive" title="1-Click FPS Boost (Memory + Settings + Cache)">
                         <img src="icons/boost.svg" alt="" />
                         <span>FPS Boost</span>
+                      </button>
+                      <button class="hero-tool-btn" id="btn-hero-mods" title="Browse &amp; Install Mods for Active Profile">
+                        <img src="icons/mods.svg" alt="" />
+                        <span data-i18n="nav_mods">Mods</span>
+                      </button>
+                      <button class="hero-tool-btn" id="btn-open-mods-folder" title="Open Active Profile Mods Folder">
+                        <img src="icons/folder.svg" alt="" />
+                        <span data-i18n="mods_folder_btn">Mods Folder</span>
                       </button>
                     </div>
 
@@ -317,7 +325,7 @@
                           <img src="icons/obsidian.svg" alt="" />
                           <span class="lsp-main" id="home-selected-version-pill">MC 1.21.4</span>
                           <span class="lsp-sep">•</span>
-                          <span class="lsp-loader" id="lsp-loader-label">VANILLA</span>
+                          <span class="lsp-loader" id="lsp-loader-label">FABRIC</span>
                           <span class="lsp-caret">▾</span>
                         </button>
 
@@ -413,45 +421,101 @@
 
                 <div class="loader-strip-row">
                   <div class="filter-pills" id="home-loader-pills">
-                    <button class="pill active" data-loader-pill="vanilla">Vanilla</button>
-                    <button class="pill" data-loader-pill="fabric">Fabric</button>
+                    <button class="pill" data-loader-pill="vanilla">Vanilla</button>
+                    <button class="pill active" data-loader-pill="fabric">Fabric</button>
                     <button class="pill" data-loader-pill="forge">Forge</button>
                     <button class="pill" data-loader-pill="neoforge">NeoForge</button>
                     <button class="pill" data-loader-pill="quilt">Quilt</button>
                   </div>
                   <button class="btn-primary-sm nowrap" id="btn-install-loader" data-i18n="install_loader">Install Loader</button>
                 </div>
+
+                <div class="drawer-quick-perf-row">
+                  <div class="field">
+                    <label data-i18n="quick_ram_label">Quick RAM</label>
+                    <div class="inline-field-pair">
+                      <select id="play-ram-select" class="select-sm">
+                        <option value="2048">2 GB (Low RAM)</option>
+                        <option value="3072">3 GB</option>
+                        <option value="4096">4 GB (Recommended)</option>
+                        <option value="6144">6 GB (Modded)</option>
+                        <option value="8192">8 GB (Heavy)</option>
+                        <option value="12288">12 GB (Ultra)</option>
+                      </select>
+                      <button class="btn-secondary btn-sm nowrap" id="btn-play-auto-ram" type="button" title="Auto-Tune RAM for this PC">Auto</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label data-i18n="quick_preset_label">Performance Mode</label>
+                    <select id="play-preset-select" class="select-sm">
+                      <option value="obsidian_ultra">Obsidian Ultra (Smooth FPS)</option>
+                      <option value="zgc">ZGC Zero-Stutter (Java 21+)</option>
+                      <option value="extreme_fps">Extreme FPS (Low-End PC)</option>
+                      <option value="hyperdrive">Hyperdrive (Max Throughput)</option>
+                      <option value="balanced">Balanced</option>
+                      <option value="low_ram">Low RAM (2-4 GB PC)</option>
+                    </select>
+                  </div>
+                  <div class="field drawer-toggle-field">
+                    <label data-i18n="quick_fullscreen_label">Launch Fullscreen</label>
+                    <label class="checkbox-inline drawer-check-pill">
+                      <input type="checkbox" id="play-fullscreen-toggle" />
+                      <span>Fullscreen Mode</span>
+                    </label>
+                  </div>
+                </div>
               </div>
 
 
-              <!-- LUNAR-STYLE 3-COLUMN FEATURE COMMAND DECK -->
-              <div class="feature-deck">
-                <div class="feature-tile tile-violet" onclick="switchTab('boost')">
-                  <div class="ft-top">
-                    <div class="ft-head-left"><span class="ft-icon violet">⚡</span><span class="ft-badge">14 MODS</span></div>
-                    <span class="ft-arrow">→</span>
-                  </div>
-                  <strong>Obsidian FPS Boost Suite</strong>
-                  <p>Auto-tuned FPS &amp; smoothness suite for maximum stable frames.</p>
+              <!-- HOME QUICK-PLAY SERVERS BAR (1-CLICK DIRECT JOIN) -->
+              <div class="card home-quickplay-strip" id="home-quickplay-strip">
+                <div class="hqp-left">
+                  <span class="pill-tag accent-pill" data-i18n="quickplay_label">Quick-Play Servers</span>
+                  <div class="hqp-chips" id="home-quickplay-chips"></div>
                 </div>
+                <div class="hqp-direct">
+                  <input type="text" id="home-quick-ip" class="input input-sm mono" data-i18n-placeholder="quickplay_ip_ph" placeholder="Enter any server IP (e.g. blocksmc.com)..." />
+                  <button class="btn-primary-sm nowrap" id="btn-home-quick-join" type="button">⚡ <span data-i18n="quickplay_join_btn">Join</span></button>
+                </div>
+              </div>
 
-                <div class="feature-tile tile-cyan" onclick="switchTab('java')">
+              <!-- 1-CLICK PRO PLAYSTYLE DECK (BEATS CLOSED CLIENTS WITH OPEN MODS) -->
+              <div class="feature-deck" id="pro-playstyle-deck">
+                <button class="feature-tile tile-violet playstyle-card" type="button" data-playstyle-pack="pvp_pro">
                   <div class="ft-top">
-                    <div class="ft-head-left"><span class="ft-icon cyan">🚀</span><span class="ft-badge">TURBO</span></div>
-                    <span class="ft-arrow">→</span>
+                    <div class="ft-head-left"><span class="ft-icon violet">⚔️</span><span class="ft-badge">1-CLICK PVP</span></div>
+                    <span class="ft-arrow">Install →</span>
                   </div>
-                  <strong>Mesa GLThread + Turbo JVM</strong>
-                  <p>LWJGL NoChecks, 2GB Shader Cache, FastIO, XWayland Vulkan Fix &amp; Smart Java.</p>
-                </div>
+                  <strong>PvP / BedWars Pro Pack</strong>
+                  <p>Sodium + Lithium + Zoom + Fullbright + Raw Mouse Input &amp; Zero-Stutter FPS.</p>
+                </button>
 
-                <div class="feature-tile tile-emerald" onclick="switchTab('modpacks')">
+                <button class="feature-tile tile-cyan playstyle-card" type="button" data-playstyle-pack="smp_shaders">
                   <div class="ft-top">
-                    <div class="ft-head-left"><span class="ft-icon emerald">📦</span><span class="ft-badge">1-CLICK HUB</span></div>
-                    <span class="ft-arrow">→</span>
+                    <div class="ft-head-left"><span class="ft-icon cyan">🌍</span><span class="ft-badge">1-CLICK SMP</span></div>
+                    <span class="ft-arrow">Install →</span>
                   </div>
-                  <strong>Modrinth &amp; CurseForge</strong>
-                  <p>Install mods (.jar) and full isolated modpacks in one click.</p>
-                </div>
+                  <strong>SMP + Shaders Pro Pack</strong>
+                  <p>Sodium + Iris Shaders + Dynamic Lights + Reese's Options for silky survival.</p>
+                </button>
+
+                <button class="feature-tile tile-emerald playstyle-card" type="button" data-playstyle-pack="potato_ultra">
+                  <div class="ft-top">
+                    <div class="ft-head-left"><span class="ft-icon emerald">🥔</span><span class="ft-badge">WEAK PC</span></div>
+                    <span class="ft-arrow">Install →</span>
+                  </div>
+                  <strong>Potato PC Ultra-Light</strong>
+                  <p>Minimalist FPS stack + Low-RAM GC + MemoryLeakFix + Lite UI for older laptops &amp; iGPUs.</p>
+                </button>
+
+                <button class="feature-tile tile-violet playstyle-card" type="button" data-playstyle-pack="vulkan_ultra">
+                  <div class="ft-top">
+                    <div class="ft-head-left"><span class="ft-icon violet">🔥</span><span class="ft-badge">VULKAN FPS</span></div>
+                    <span class="ft-arrow">Install →</span>
+                  </div>
+                  <strong>Vulkan Hyper-FPS Pack</strong>
+                  <p>VulkanMod Renderer + Lithium + ZGC Zero-Stutter + ScalableLux for maximum raw FPS.</p>
+                </button>
               </div>
 
 
@@ -511,121 +575,6 @@
              BOOST & MODS — 3-SECTION COMMAND CENTER
              ================================================================ -->
 
-        <section hidden class="tab-panel" id="tab-shiftgui">
-          <div class="panel-header-row shiftgui-hero-header">
-            <div>
-              <div class="row-gap">
-                <h2>In-game Shift GUI (Right Shift)</h2>
-                <span class="pill accent-pill" id="shiftgui-active-count" hidden>0 ON</span>
-              </div>
-              <p class="muted">The HUD is drawn inside Minecraft. Press Right Shift in-game to open its controls.</p>
-            </div>
-            <div class="row-gap" style="display:none">
-              <select id="shiftgui-menukey" class="select-compact" title="Menu Keybind">
-                <option value="RSHIFT:344">Key: Right Shift</option>
-              </select>
-              <button class="btn-secondary" id="btn-shiftgui-edit-hud" data-i18n="shiftgui_edit_hud">Edit HUD Layout</button>
-              <button class="btn-ghost" id="btn-shiftgui-reset" data-i18n="shiftgui_reset">Reset Layout</button>
-            </div>
-          </div>
-
-          <div class="native-experiment-notice">
-            <p>FPS, clock, left CPS and WASD can be enabled in the in-game menu. Settings are saved per instance.</p>
-            <p class="muted">The in-game renderer is experimental: it is not a Minecraft Screen, and input may reach the game while its menu is open. Open it only in a safe place.</p>
-          </div>
-          <div style="display:none" aria-hidden="true">
-          <!-- One-Click Pro Presets + Global HUD Controls -->
-          <div class="shiftgui-pro-bar">
-            <div class="shiftgui-presets-row" id="shiftgui-presets-bar">
-              <button class="preset-chip active" data-sg-preset="pvp_pro" data-i18n="shiftgui_preset_pvp">BedWars / PvP Pro</button>
-              <button class="preset-chip" data-sg-preset="smp_clean" data-i18n="shiftgui_preset_smp">SMP / Survival</button>
-              <button class="preset-chip" data-sg-preset="ultra_fps" data-i18n="shiftgui_preset_fps">Ultra FPS Minimal</button>
-              <button class="preset-chip" data-sg-preset="full_hud" data-i18n="shiftgui_preset_full">Full Streamer HUD</button>
-            </div>
-            <div class="shiftgui-global-controls">
-              <div class="sg-color-dots" id="shiftgui-color-dots">
-                <button class="sg-dot active" data-sg-color="#9161FF" style="background:#9161FF" title="Obsidian Purple"></button>
-                <button class="sg-dot" data-sg-color="#22D3EE" style="background:#22D3EE" title="Arctic Cyan"></button>
-                <button class="sg-dot" data-sg-color="#22C55E" style="background:#22C55E" title="Emerald"></button>
-                <button class="sg-dot" data-sg-color="#F59E0B" style="background:#F59E0B" title="Amber Gold"></button>
-                <button class="sg-dot" data-sg-color="#EF4444" style="background:#EF4444" title="Crimson"></button>
-                <button class="sg-dot" data-sg-color="#EC4899" style="background:#EC4899" title="Neon Pink"></button>
-                <button class="sg-dot" data-sg-color="#FFFFFF" style="background:#FFFFFF" title="Pure White"></button>
-              </div>
-              <label class="sg-mini-toggle"><input type="checkbox" id="sg-global-chroma" /> <span data-i18n="shiftgui_chroma">Global RGB</span></label>
-              <label class="sg-mini-toggle"><input type="checkbox" id="sg-global-snap" checked /> <span data-i18n="shiftgui_snap">Snap Grid</span></label>
-              <label class="sg-opacity-ctl">
-                <span>BG</span>
-                <input type="range" id="sg-global-opacity" min="0" max="1" step="0.05" value="0.78" />
-              </label>
-            </div>
-          </div>
-
-          <!-- Large Interactive Live Minecraft HUD Preview Stage -->
-          <div class="shiftgui-hud-wrap" id="shiftgui-hud-wrap">
-            <div class="shiftgui-hud-meta">
-              <span class="shiftgui-hud-hint muted" data-i18n="shiftgui_hud_hint">Preview only. Drag widgets to set their position; press Right Shift in-game to open the overlay.</span>
-              <span class="sg-drag-coords" id="shiftgui-drag-coords">Ready • Snap 2%</span>
-            </div>
-            <div class="shiftgui-hud-stage" id="shiftgui-hud-stage">
-              <div class="hud-grid-overlay"></div>
-              <div class="hud-center-v"></div>
-              <div class="hud-center-h"></div>
-              <div class="hud-crosshair">+</div>
-              <div class="hud-hotbar" aria-hidden="true">
-                <div class="hb-slot active">⚔</div>
-                <div class="hb-slot">🧱</div>
-                <div class="hb-slot">🍎</div>
-                <div class="hb-slot">🏹</div>
-                <div class="hb-slot"></div>
-                <div class="hb-slot"></div>
-                <div class="hb-slot"></div>
-                <div class="hb-slot"></div>
-                <div class="hb-slot">🧭</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Search + Categories + Bulk Actions -->
-          <div class="shiftgui-toolbar">
-            <input type="text" id="shiftgui-search" class="search-input" data-i18n-placeholder="shiftgui_search_ph" placeholder="Search Shift GUI modules..." />
-            <div class="row-gap" id="shiftgui-cat-bar">
-              <button class="pill-btn active" data-sg-cat="all" data-i18n="shiftgui_cat_all">All</button>
-              <button class="pill-btn" data-sg-cat="hud" data-i18n="shiftgui_cat_hud">HUD</button>
-              <button class="pill-btn" data-sg-cat="pvp" data-i18n="shiftgui_cat_pvp">PvP</button>
-              <button class="pill-btn" data-sg-cat="visuals" data-i18n="shiftgui_cat_visuals">Visuals</button>
-              <button class="pill-btn" data-sg-cat="utility" data-i18n="shiftgui_cat_utility">Utility</button>
-            </div>
-            <div class="row-gap">
-              <label class="sg-mini-toggle"><input type="checkbox" id="sg-filter-enabled" /> <span data-i18n="mods_filter_enabled">Enabled</span></label>
-              <button class="btn-ghost btn-sm" id="btn-shiftgui-enable-all" data-i18n="shiftgui_enable_all">Enable HUD</button>
-              <button class="btn-ghost btn-sm" id="btn-shiftgui-disable-all" data-i18n="shiftgui_disable_all">Disable All</button>
-            </div>
-          </div>
-
-          <div class="shiftgui-grid" id="shiftgui-modules-grid"></div>
-
-          <!-- Per-Module Deep Settings Modal -->
-          <div class="sg-modal-backdrop" id="sg-module-modal" style="display:none;">
-            <div class="sg-modal-card">
-              <div class="sg-modal-header">
-                <div class="row-gap">
-                  <span class="sg-modal-icon" id="sg-modal-icon">⚡</span>
-                  <div>
-                    <h3 id="sg-modal-title">Module Settings</h3>
-                    <p class="muted" id="sg-modal-desc"></p>
-                  </div>
-                </div>
-                <button class="btn-ghost btn-sm" id="btn-sg-modal-close">✕</button>
-              </div>
-              <div class="sg-modal-body" id="sg-modal-body"></div>
-              <div class="sg-modal-footer">
-                <button class="btn-secondary btn-sm" id="btn-sg-modal-done">Done</button>
-              </div>
-            </div>
-          </div>
-          </div>
-        </section>
 
         <section class="tab-panel" id="tab-boost">
           <div class="panel-header">
@@ -771,13 +720,13 @@
             </div>
           </div>
 
-          <div class="partner-servers-section">
+          <div class="partner-servers-section" id="partner-servers-section" hidden>
             <div class="servers-section-head partner-head">
               <div>
                 <h3 class="partner-title-row"><span>🤝</span> <span data-i18n="servers_partners_title">Partner Servers</span></h3>
                 <p class="muted" data-i18n="servers_partners_sub">Official servers partnered with Obsidian Client</p>
               </div>
-              <span class="partner-crown-pill" id="partner-servers-count">★ 1</span>
+              <span class="partner-crown-pill" id="partner-servers-count">★ 0</span>
             </div>
             <div class="partner-servers-grid" id="partner-servers-grid"></div>
           </div>
@@ -789,7 +738,7 @@
                   <input type="text" id="featured-servers-search" class="input" data-i18n-placeholder="servers_search_ph" placeholder="Search cracked servers, BedWars, SkyBlock, Lifesteal..." />
                 </div>
                 <div class="servers-direct-bar">
-                  <input type="text" id="srv-direct-ip-input" class="input mono" data-i18n-placeholder="servers_direct_connect_ph" placeholder="Direct Connect IP (e.g. play.bananasmp.net)..." />
+                  <input type="text" id="srv-direct-ip-input" class="input mono" data-i18n-placeholder="servers_direct_connect_ph" placeholder="Direct Connect IP (e.g. blocksmc.com)..." />
                   <button class="btn-primary-sm" id="btn-srv-direct-connect">⚡ <span data-i18n="servers_direct_connect_btn">Quick Connect</span></button>
                 </div>
               </div>
@@ -968,10 +917,12 @@
           <div class="card modhub-target-bar">
             <div class="modhub-target-info">
               <span class="pill-tag accent-pill">TARGET PROFILE</span>
-              <strong id="modhub-target-label">Obsidian Default • MC 1.21.4 • VANILLA</strong>
+              <strong id="modhub-target-label">Obsidian Default • MC 1.21.4 • FABRIC</strong>
             </div>
             <div class="card-actions" style="margin-top:0">
               <button class="btn-secondary btn-sm" id="btn-match-profile-filters">🎯 Match Active Profile</button>
+              <button class="btn-secondary btn-sm" id="btn-modhub-import-jar" data-i18n="import_jar_btn">+ Import .jar</button>
+              <button class="btn-secondary btn-sm" id="btn-modhub-open-mods">📂 <span data-i18n="mods_folder_btn">Mods Folder</span></button>
               <button class="btn-secondary btn-sm" onclick="switchTab('boost')">🧩 Manage Installed</button>
             </div>
           </div>
@@ -1400,8 +1351,8 @@
                   <span data-i18n="fullscreen">Launch in Fullscreen</span>
                 </label>
                 <label class="toggle-row" style="margin-top:8px">
-                  <input type="checkbox" id="cfg-borderless-fullscreen" checked />
-                  <span data-i18n="borderless_fullscreen">Borderless Fullscreen (Unlock 60+ FPS)</span>
+                  <input type="checkbox" id="cfg-borderless-fullscreen" />
+                  <span data-i18n="borderless_fullscreen">Borderless Fullscreen (with Borderless mod)</span>
                 </label>
                 <label class="checkbox-row">
                   <input type="checkbox" id="cfg-hide-on-start" />
@@ -1485,7 +1436,7 @@
           <div class="card">
             <div class="panel-header compact">
               <div>
-                <h3>Obsidian Client <span class="version-chip">v2.2.0</span></h3>
+                <h3>Obsidian Client <span class="version-chip">v2.3.0</span></h3>
                 <p class="muted" id="update-status-text">Ready to check https://github.com/omar9devx/obsidian-client/releases</p>
               </div>
               <button class="btn-primary hidden" id="btn-apply-launcher-update" data-i18n="update_apply_btn">Update Now (Keep All Data)</button>
@@ -1534,6 +1485,9 @@
         <h3>⌘ Obsidian Quick Actions</h3>
         <button class="btn-icon" id="btn-close-palette">✕</button>
       </div>
+      <div class="palette-search-wrap">
+        <input type="text" id="palette-search" class="input" placeholder="Type a command (launch, mods, ram, folder, update, theme)..." autocomplete="off" />
+      </div>
       <div class="palette-list" id="palette-list"></div>
     </div>
   </div>
@@ -1546,6 +1500,22 @@
         <button class="btn-icon" onclick="closeModpackModal()">✕</button>
       </div>
       <div id="modal-pack-versions" class="modal-list"></div>
+    </div>
+  </div>
+
+  <!-- MOD CONFLICT WARNING MODAL -->
+  <div id="mod-conflict-modal" class="modal-overlay hidden">
+    <div class="modal-card mod-conflict-card">
+      <div class="modal-head">
+        <h3 id="mod-conflict-title">Mod Conflict Detected</h3>
+        <button class="btn-icon" id="btn-conflict-close" aria-label="Close">✕</button>
+      </div>
+      <p id="mod-conflict-desc" class="muted" style="margin:6px 0 12px;line-height:1.5"></p>
+      <div id="mod-conflict-list" class="modal-list" style="max-height:240px;overflow:auto;margin-bottom:14px"></div>
+      <div class="card-actions" style="justify-content:flex-end;gap:10px;margin-top:8px">
+        <button class="btn-secondary" id="btn-conflict-cancel">Cancel</button>
+        <button class="btn-primary" id="btn-conflict-replace">Disable Conflicting &amp; Install</button>
+      </div>
     </div>
   </div>
 
@@ -1769,5 +1739,7 @@
     </div>
   </div>
 
+
+  <div id="obsidian-rail-tooltip" class="obsidian-floating-tooltip" role="tooltip" aria-hidden="true"></div>
 </body>
 </html>

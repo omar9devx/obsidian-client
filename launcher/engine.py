@@ -37,24 +37,29 @@ from .java_manager import JavaManager, recommend_java_major
 from .crash_doctor import analyze_crash_log, ping_servers_batch
 from .download_manager import DownloadCancelledError, DownloadManager
 from .game_installer import GameInstaller
-from .rust_bridge import get_rust_core_status, rust_archive_dir, rust_clean_cache, rust_dir_stats, rust_fetch_json, rust_hash_batch, rust_hash_file, rust_ping_servers, rust_safe_extract_zip, rust_scan_mods, rust_scan_packs, rust_scan_screenshots, rust_scan_worlds, rust_verify_files
-from .platform_utils import is_linux, is_windows
+from .rust_bridge import get_rust_core_status, rust_archive_dir, rust_clean_cache, rust_dedup_mods, rust_dir_stats, rust_fetch_json, rust_hash_batch, rust_hash_file, rust_parse_servers_dat, rust_ping_servers, rust_prune_backups, rust_safe_extract_zip, rust_scan_instances, rust_scan_mods, rust_scan_packs, rust_scan_screenshots, rust_scan_worlds, rust_search_logs, rust_verify_dir, rust_verify_files
+from .platform_utils import is_linux, is_macos, is_windows
 from .skins import SkinManager
 from .validators import validate_english_name, validate_server_address
 
 from launcher.fps_optimizer import (  # noqa: F401 — modular FPS engine re-exports
     AIKAR_FLAGS,
     FPS_FLAGS,
+    OBSIDIAN_MUTE_MUSIC_PACK,
     _backup_options_file,
     _dedupe_flags,
     _detect_nvidia_driver_major,
     _write_text_atomic,
     apply_safe_game_optimizations,
     build_linux_launch_env_and_cmd,
+    build_macos_launch_env_and_cmd,
     build_optimized_jvm_args,
     compute_chunk_builder_threads,
+    configure_macos_launch_env,
+    configure_windows_gpu_and_fullscreen,
     ensure_high_fps_options,
     ensure_linux_mouse_fix,
+    ensure_music_muted_lock,
     fix_fullscreen_fps_cap,
     get_fps_optimization_summary,
     restore_options_backup,
@@ -76,6 +81,26 @@ def _sanitize_log_line(line: str) -> str:
     if home_str and len(home_str) > 3:
         masked = masked.replace(home_str, "~")
     return masked
+
+
+def _quarantine_encrypting_hang_mods(mods_dir: Path) -> list[str]:
+    """Disable legacy client-side Krypton JARs known to hang multiplayer 'Encrypting...' handshakes."""
+    disabled: list[str] = []
+    if not mods_dir.is_dir():
+        return disabled
+    for jar in sorted(mods_dir.glob("*.jar")):
+        low = jar.name.lower()
+        if low.startswith("krypton") or "-krypton" in low or "_krypton" in low:
+            target = jar.with_name(jar.name + ".disabled")
+            try:
+                if target.exists():
+                    jar.unlink(missing_ok=True)
+                else:
+                    jar.rename(target)
+                disabled.append(jar.name)
+            except OSError:
+                pass
+    return disabled
 
 
 def _mll():
@@ -1163,6 +1188,410 @@ class LauncherEngine:
             self._log(f"Deleted mod: {safe_name}", "warn")
         return self.list_instance_mods()
 
+
+    # Known mod conflict rules against Obsidian Client's 28-mod FPS suite & render engines
+    MOD_CONFLICT_RULES: tuple[dict[str, Any], ...] = (
+        {
+            "candidate_tokens": ("optifine", "optifabric"),
+            "conflicts_with": (
+                "sodium", "sodium-extra", "reeses-sodium-options", "immediatelyfast",
+                "modernfix", "nvidium", "ebe", "enhancedblockentities", "moreculling", "vulkanmod",
+            ),
+            "reason_en": "OptiFine/OptiFabric replaces the renderer and crashes with Sodium-family & ModernFix mods.",
+            "reason_ar": "مود OptiFine / OptiFabric يغيّر محرك الرسم بالكامل ويتعارض مع Sodium وImmediatelyFast وModernFix.",
+        },
+        {
+            "candidate_tokens": ("vulkanmod",),
+            "conflicts_with": (
+                "sodium", "sodium-extra", "reeses-sodium-options", "nvidium", "iris",
+                "immediatelyfast", "ebe", "enhancedblockentities", "moreculling",
+                "exordium", "entityculling", "cull-leaves", "cullleaves",
+            ),
+            "reason_en": "VulkanMod replaces OpenGL with Vulkan and cannot run alongside Sodium/OpenGL rendering mods.",
+            "reason_ar": "مود VulkanMod يستبدل OpenGL بـ Vulkan ولا يمكن تشغيله مع Sodium ومودات الرسم الخاصة بـ OpenGL.",
+        },
+        {
+            "candidate_tokens": ("embeddium", "rubidium", "magnesium", "chlorine", "canvas"),
+            "conflicts_with": ("sodium", "nvidium", "vulkanmod"),
+            "reason_en": "Alternative renderer conflicts with Sodium / VulkanMod.",
+            "reason_ar": "محرك رسم بديل يتعارض مباشرة مع Sodium أو VulkanMod.",
+        },
+        {
+            "candidate_tokens": ("sodium",),
+            "conflicts_with": ("vulkanmod", "embeddium", "rubidium", "optifine", "optifabric"),
+            "reason_en": "Sodium conflicts with VulkanMod, Embeddium/Rubidium, or OptiFine.",
+            "reason_ar": "مود Sodium يتعارض مع VulkanMod أو Embeddium أو OptiFine.",
+        },
+        {
+            "candidate_tokens": ("iris", "oculus"),
+            "conflicts_with": ("nvidium", "vulkanmod", "optifine", "optifabric"),
+            "reason_en": "Iris/Oculus shaders conflict with Nvidium mesh shaders and VulkanMod.",
+            "reason_ar": "مود Iris / Oculus للشيدرز يتعارض مع Nvidium وVulkanMod.",
+        },
+        {
+            "candidate_tokens": ("starlight", "phosphor"),
+            "conflicts_with": ("scalablelux",),
+            "reason_en": "Both mods rewrite Minecraft's lighting engine.",
+            "reason_ar": "كلا المودين يعيد كتابة محرك الإضاءة (Light Engine) ولا يعملان معًا.",
+        },
+        {
+            "candidate_tokens": ("threadtweak", "smoothboot", "smooth-boot"),
+            "conflicts_with": ("modernfix",),
+            "reason_en": "Conflicts with ModernFix thread scheduling during startup.",
+            "reason_ar": "يتعارض مع ModernFix في إدارة خيوط التشغيل ويسبب تقطيعًا أو كراش.",
+        },
+        {
+            "candidate_tokens": ("c2me",),
+            "conflicts_with": ("noisium", "vmp", "vmp-fabric"),
+            "reason_en": "C2ME chunk threading conflicts with Noisium / VMP.",
+            "reason_ar": "مود C2ME يتعارض مع Noisium وVMP في تحميل الـ Chunks.",
+        },
+        {
+            "candidate_tokens": ("fastload",),
+            "conflicts_with": ("ksyxis",),
+            "reason_en": "Both mods modify spawn chunk preloading.",
+            "reason_ar": "كلا المودين يعدّل تحميل الـ Spawn Chunks عند دخول العالم.",
+        },
+        {
+            "candidate_tokens": ("lazydfu", "dashloader"),
+            "conflicts_with": ("modernfix", "rrls"),
+            "reason_en": "Duplicates ModernFix / RRLS startup optimization and can crash.",
+            "reason_ar": "مكرر مع ModernFix وRRLS في تسريع الإقلاع وقد يسبب كراش.",
+        },
+        {
+            "candidate_tokens": ("fpsreducer", "fps-reducer", "unfocused-cpu"),
+            "conflicts_with": ("dynamic-fps", "dynamicfps"),
+            "reason_en": "Both mods throttle FPS when the game window is unfocused.",
+            "reason_ar": "كلا المودين يتحكم في الفريمات عند تصغير اللعبة ومكرر مع Dynamic FPS.",
+        },
+        {
+            "candidate_tokens": ("borderless-mining", "borderlessmining"),
+            "conflicts_with": ("cubes-without-borders", "cubeswithoutborders"),
+            "reason_en": "Both mods provide borderless fullscreen window mode.",
+            "reason_ar": "كلا المودين يوفّر وضع Borderless Fullscreen ومكرر مع Cubes Without Borders.",
+        },
+        {
+            "candidate_tokens": ("cull-less-leaves", "culllessleaves"),
+            "conflicts_with": ("cull-leaves", "cullleaves", "moreculling"),
+            "reason_en": "Duplicates leaf culling already handled by Cull Leaves / MoreCulling.",
+            "reason_ar": "مكرر مع Cull Leaves وMoreCulling في إخفاء أوراق الشجر.",
+        },
+        {
+            "candidate_tokens": ("krypton",),
+            "conflicts_with": (),
+            "self_warning": True,
+            "reason_en": "Krypton hooks Netty encryption and can freeze multiplayer login on 'Encrypting...' (e.g., Rtrix / Velocity / Sonar).",
+            "reason_ar": "مود Krypton يعدّل طبقة التشفير ويسبب تعليقًا على شاشة Encrypting في سيرفرات مثل Rtrix وVelocity.",
+        },
+    )
+
+    @staticmethod
+    def _norm_mod_token(val: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "-", (val or "").strip().lower()).strip("-")
+
+    @classmethod
+    def _mod_matches_token(cls, mod_fields: tuple[str, ...], token: str) -> bool:
+        tok = cls._norm_mod_token(token)
+        if not tok:
+            return False
+        tok_compact = tok.replace("-", "")
+        for raw in mod_fields:
+            norm = cls._norm_mod_token(raw)
+            if not norm:
+                continue
+            compact = norm.replace("-", "")
+            if (
+                norm == tok
+                or norm.startswith(tok + "-")
+                or f"-{tok}-" in norm
+                or norm.endswith("-" + tok)
+                or compact == tok_compact
+                or compact.startswith(tok_compact)
+            ):
+                return True
+        return False
+
+    def check_mod_conflicts(
+        self,
+        candidate_slug: str = "",
+        candidate_name: str = "",
+        candidate_filename: str = "",
+    ) -> dict[str, Any]:
+        """Check whether installing a candidate mod conflicts with any currently enabled installed mod."""
+        cand_fields = (candidate_slug, candidate_name, candidate_filename)
+        installed = [m for m in self.list_instance_mods() if m.get("enabled")]
+        conflicts: list[dict[str, Any]] = []
+        seen_files: set[str] = set()
+        warnings: list[dict[str, str]] = []
+
+        for rule in self.MOD_CONFLICT_RULES:
+            if not any(self._mod_matches_token(cand_fields, tok) for tok in rule["candidate_tokens"]):
+                continue
+            if rule.get("self_warning"):
+                warnings.append({
+                    "reason_en": rule["reason_en"],
+                    "reason_ar": rule["reason_ar"],
+                })
+            for mod in installed:
+                fn = str(mod.get("filename") or "")
+                if not fn or fn in seen_files:
+                    continue
+                mod_fields = (
+                    str(mod.get("slug") or ""),
+                    str(mod.get("mod_id") or ""),
+                    str(mod.get("name") or ""),
+                    fn,
+                )
+                # Avoid flagging the exact same mod as conflicting with itself (e.g., updating Sodium)
+                if any(self._mod_matches_token(mod_fields, tok) for tok in rule["candidate_tokens"]):
+                    continue
+                if any(self._mod_matches_token(mod_fields, ctok) for ctok in rule["conflicts_with"]):
+                    seen_files.add(fn)
+                    conflicts.append({
+                        "filename": fn,
+                        "name": str(mod.get("name") or mod.get("display_name") or fn),
+                        "slug": str(mod.get("slug") or mod.get("mod_id") or ""),
+                        "source": str(mod.get("source") or "manual"),
+                        "reason_en": rule["reason_en"],
+                        "reason_ar": rule["reason_ar"],
+                    })
+
+        return {
+            "has_conflicts": bool(conflicts or warnings),
+            "candidate": candidate_name or candidate_slug or candidate_filename,
+            "conflicts": conflicts,
+            "warnings": warnings,
+        }
+
+    def disable_conflicting_mods(self, filenames: list[str]) -> list[dict[str, Any]]:
+        """Disable a list of conflicting enabled mods so the user's chosen mod can be installed cleanly."""
+        for fn in filenames or []:
+            safe_name = Path(str(fn)).name
+            if safe_name.endswith(".jar"):
+                try:
+                    self.toggle_instance_mod(safe_name)
+                except Exception:
+                    pass
+        return self.list_instance_mods()
+
+    # --- 1-Click Pro Playstyle Packs (PvP Pro, SMP + Shaders, Potato Ultra) ---
+    PLAYSTYLE_PACKS: dict[str, dict[str, Any]] = {
+        "pvp_pro": {
+            "title": "PvP / BedWars Pro Pack",
+            "jvm_preset": "obsidian_ultra",
+            "lite_ui": False,
+            "options": {
+                "bobView": "false",
+                "autoJump": "false",
+                "rawMouseInput": "true",
+                "particles": "2",
+                "entityShadows": "false",
+                "enableVsync": "false",
+                "maxFps": "260",
+                "gamma": "5.0",
+                "pauseOnLostFocus": "false",
+            },
+            "mods": [
+                {"slug": "fabric-api", "name": "Fabric API"},
+                {"slug": "sodium", "name": "Sodium"},
+                {"slug": "lithium", "name": "Lithium"},
+                {"slug": "ferrite-core", "name": "FerriteCore"},
+                {"slug": "immediatelyfast", "name": "ImmediatelyFast"},
+                {"slug": "entityculling", "name": "EntityCulling"},
+                {"slug": "zoomify", "name": "Zoomify"},
+                {"slug": "gamma-utils", "name": "Gamma Utils (Fullbright)"},
+                {"slug": "appleskin", "name": "AppleSkin"},
+                {"slug": "modmenu", "name": "Mod Menu"},
+            ],
+        },
+        "smp_shaders": {
+            "title": "SMP + Shaders Pro Pack",
+            "jvm_preset": "obsidian_ultra",
+            "lite_ui": False,
+            "options": {
+                "enableVsync": "false",
+                "maxFps": "260",
+                "rawMouseInput": "true",
+                "pauseOnLostFocus": "false",
+            },
+            "mods": [
+                {"slug": "fabric-api", "name": "Fabric API"},
+                {"slug": "sodium", "name": "Sodium"},
+                {"slug": "iris", "name": "Iris Shaders"},
+                {"slug": "lithium", "name": "Lithium"},
+                {"slug": "ferrite-core", "name": "FerriteCore"},
+                {"slug": "immediatelyfast", "name": "ImmediatelyFast"},
+                {"slug": "entityculling", "name": "EntityCulling"},
+                {"slug": "sodium-extra", "name": "Sodium Extra"},
+                {"slug": "reeses-sodium-options", "name": "Reese's Sodium Options"},
+                {"slug": "lambdynamiclights", "name": "LambDynamicLights"},
+                {"slug": "modmenu", "name": "Mod Menu"},
+            ],
+        },
+        "potato_ultra": {
+            "title": "Potato PC Ultra-Light Pack",
+            "jvm_preset": "extreme_fps",
+            "lite_ui": True,
+            "options": {
+                "renderDistance": "6",
+                "simulationDistance": "5",
+                "clouds": "false",
+                "particles": "2",
+                "graphicsMode": "0",
+                "biomeBlendRadius": "0",
+                "entityShadows": "false",
+                "enableVsync": "false",
+                "maxFps": "260",
+                "mipmapLevels": "0",
+                "pauseOnLostFocus": "false",
+            },
+            "mods": [
+                {"slug": "sodium", "name": "Sodium"},
+                {"slug": "lithium", "name": "Lithium"},
+                {"slug": "ferrite-core", "name": "FerriteCore"},
+                {"slug": "immediatelyfast", "name": "ImmediatelyFast"},
+                {"slug": "entityculling", "name": "EntityCulling"},
+                {"slug": "dynamic-fps", "name": "Dynamic FPS"},
+                {"slug": "memoryleakfix", "name": "Memory Leak Fix"},
+                {"slug": "badoptimizations", "name": "BadOptimizations"},
+                {"slug": "clumps", "name": "Clumps"},
+            ],
+        },
+        "vulkan_ultra": {
+            "title": "Vulkan Hyper-FPS Pack (Beats OpenGL)",
+            "jvm_preset": "zgc",
+            "lite_ui": False,
+            "options": {
+                "enableVsync": "false",
+                "maxFps": "260",
+                "rawMouseInput": "true",
+                "entityShadows": "false",
+                "clouds": "false",
+                "pauseOnLostFocus": "false",
+            },
+            "mods": [
+                {"slug": "fabric-api", "name": "Fabric API"},
+                {"slug": "vulkanmod", "name": "VulkanMod (Vulkan Renderer)"},
+                {"slug": "lithium", "name": "Lithium"},
+                {"slug": "ferrite-core", "name": "FerriteCore"},
+                {"slug": "entityculling", "name": "EntityCulling"},
+                {"slug": "memoryleakfix", "name": "Memory Leak Fix"},
+                {"slug": "clumps", "name": "Clumps"},
+                {"slug": "dynamic-fps", "name": "Dynamic FPS"},
+                {"slug": "noisium", "name": "Noisium"},
+                {"slug": "scalablelux", "name": "ScalableLux"},
+                {"slug": "fastquit", "name": "FastQuit"},
+                {"slug": "badoptimizations", "name": "BadOptimizations"},
+                {"slug": "particle-core", "name": "Particle Core"},
+            ],
+        },
+    }
+
+    def install_playstyle_pack(self, pack_id: str = "pvp_pro", mc_version: str = "", loader: str = "") -> dict[str, Any]:
+        """Install a curated 1-click Pro Playstyle pack (mods + options.txt + JVM preset)."""
+        pack = self.PLAYSTYLE_PACKS.get(pack_id)
+        if not pack:
+            raise ValueError(f"Unknown playstyle pack: {pack_id}")
+
+        inst = self.get_active_instance()
+        target_mc = (mc_version or inst.get("mc_version") or self._config.get("last_version") or "1.21.4").strip()
+        target_loader = (loader or inst.get("loader") or self._config.get("last_loader") or "fabric").strip().lower()
+        if target_loader == "vanilla":
+            target_loader = "fabric"
+            if inst.get("id") != "vanilla-latest" and inst.get("source") not in ("modrinth", "curseforge"):
+                inst["loader"] = "fabric"
+                inst["source"] = "fabric"
+                inst["launch_version"] = ""
+                self._save_instance(inst)
+            else:
+                self._config.set("last_loader", "fabric")
+
+        game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        mods_dir = game_dir / "mods"
+        mods_dir.mkdir(parents=True, exist_ok=True)
+        mr_key = self._config.get("api_keys.modrinth_api_key", "")
+        workers = max(2, min(16, int(self._config.get("optimization.parallel_downloads", 12))))
+
+        self._log(f"Installing {pack['title']} for MC {target_mc} ({target_loader})...")
+        installed: list[str] = []
+        skipped: list[str] = []
+
+        def _resolve_one(spec: dict[str, str]) -> tuple[dict[str, str], dict[str, Any] | None]:
+            info = resolve_modrinth_latest_file(spec["slug"], target_mc, target_loader, api_key=mr_key)
+            if not info and target_loader == "quilt":
+                info = resolve_modrinth_latest_file(spec["slug"], target_mc, "fabric", api_key=mr_key)
+            return spec, info
+
+        resolved: list[tuple[dict[str, str], dict[str, Any], Path]] = []
+        with ThreadPoolExecutor(max_workers=min(workers, len(pack["mods"]))) as pool:
+            for spec, info in pool.map(_resolve_one, pack["mods"]):
+                if not info:
+                    skipped.append(spec["name"])
+                else:
+                    dest = mods_dir / Path(info["filename"]).name
+                    resolved.append((spec, info, dest))
+
+        if resolved:
+            dl_task_id = self.downloads.create_task(
+                f"{pack['title']} ({len(resolved)} mods)",
+                category="mods",
+                stage=f"Downloading {len(resolved)} mods...",
+                workers=workers,
+            )
+            try:
+                batch_items = [
+                    {
+                        "url": info["download_url"],
+                        "dest": str(dest),
+                        "sha1": str(info.get("sha1") or ""),
+                        "size": int(info.get("size") or 0),
+                    }
+                    for _, info, dest in resolved
+                ]
+                batch_result = self.downloads.download_batch_parallel(
+                    dl_task_id, batch_items, workers=workers
+                )
+                for spec, _, dest in resolved:
+                    if dest.is_file() and dest.stat().st_size > 0:
+                        installed.append(spec["name"])
+                    else:
+                        skipped.append(spec["name"])
+                if batch_result.get("cancelled"):
+                    self.downloads.cancel_task(dl_task_id)
+                else:
+                    self.downloads.complete_task(dl_task_id, f"Installed {len(installed)} mods")
+            except Exception as exc:
+                self.downloads.fail_task(dl_task_id, str(exc))
+                raise
+
+        # Apply matching JVM preset & options.txt tweaks safely
+        self._config.set("optimization.jvm_preset", pack["jvm_preset"])
+        if pack.get("lite_ui"):
+            self._config.set("ui.lite_ui", True)
+        self.optimize_game_options_now(extreme=(pack_id == "potato_ultra"))
+
+        opts_path = game_dir / "options.txt"
+        existing: dict[str, str] = {}
+        if opts_path.is_file():
+            for line in opts_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    existing[k.strip()] = v.strip()
+        for k, v in pack.get("options", {}).items():
+            existing[k] = v
+        _write_text_atomic(opts_path, "\n".join(f"{k}:{v}" for k, v in existing.items()) + "\n")
+
+        self._log(f"{pack['title']} ready: {len(installed)} installed, {len(skipped)} skipped.", "success")
+        return {
+            "pack_id": pack_id,
+            "title": pack["title"],
+            "installed": installed,
+            "skipped": skipped,
+            "mc_version": target_mc,
+            "loader": target_loader,
+            "jvm_preset": pack["jvm_preset"],
+        }
+
     # --- 1-Click FPS Boost Mod Suite Installer (Sodium + Lithium + FerriteCore + EntityCulling + ImmediatelyFast + ModernFix) ---
     def install_fps_boost_suite(self, mc_version: str = "", loader: str = "") -> dict[str, Any]:
         """Auto-install the curated open-source FPS Boost mod suite from Modrinth in parallel."""
@@ -1198,8 +1627,14 @@ class LauncherEngine:
             return spec, info
 
         resolved: list[tuple[dict[str, str], dict[str, Any], Path]] = []
-        with ThreadPoolExecutor(max_workers=min(workers, len(FPS_BOOST_SUITE))) as pool:
-            for spec, info in pool.map(_resolve_one, FPS_BOOST_SUITE):
+        from .hardware_tuner import detect_gpu_info
+        _gpu_vendor = detect_gpu_info().get("vendor", "unknown")
+        active_suite = [
+            s for s in FPS_BOOST_SUITE
+            if not s.get("gpu_vendor") or s.get("gpu_vendor") == _gpu_vendor
+        ]
+        with ThreadPoolExecutor(max_workers=min(workers, max(1, len(active_suite)))) as pool:
+            for spec, info in pool.map(_resolve_one, active_suite):
                 if not info:
                     skipped.append(spec["name"])
                     self._log(f"FPS Boost: skipped {spec['name']} (No compatible build)", "warn")
@@ -1907,17 +2342,44 @@ class LauncherEngine:
         native_gui = False
         internal_mod_state = {"active": False, "supported": False}
 
-        if self._config.get("optimization.auto_tune_options", False):
-            apply_safe_game_optimizations(game_dir, extreme=(preset == "extreme_fps"), force_update=False)
-            ensure_high_fps_options(game_dir, low_end=(preset == "extreme_fps"))
-            tune_performance_mod_configs(game_dir, overwrite=True)
+        auto_tune = bool(self._config.get("optimization.auto_tune_options", False))
+        if auto_tune:
+            from launcher.hardware_tuner import detect_gpu_info
+            _gpu = detect_gpu_info()
+            opt_res = apply_safe_game_optimizations(game_dir, extreme=(preset == "extreme_fps"), force_update=False)
+            if opt_res.get("created"):
+                ensure_high_fps_options(game_dir, low_end=(preset == "extreme_fps"))
+            tune_performance_mod_configs(
+                game_dir,
+                overwrite=False,
+                gpu_vendor=str(_gpu.get("vendor") or ""),
+                gpu_class=str(_gpu.get("gpu_class") or ""),
+                only_installed=True,
+            )
         if self._skins:
             try:
                 self._skins.sync_offline_resource_pack(game_dir)
             except Exception as exc:
                 self._log(f"Offline skin resource pack skipped: {exc}", "warn")
+        try:
+            ensure_music_muted_lock(game_dir, mc_version=target_mc)
+        except Exception as exc:
+            self._log(f"Music mute lock skipped: {exc}", "warn")
+        disabled_net_mods = _quarantine_encrypting_hang_mods(Path(game_dir) / "mods")
+        if disabled_net_mods:
+            self._log(
+                f"Disabled incompatible network mod(s) to prevent Encrypting hang: {', '.join(disabled_net_mods)}",
+                "warn",
+            )
 
         game_cfg = self._config.get("game", {})
+        use_borderless = bool(game_cfg.get("borderless_fullscreen", False))
+        mods_dir = Path(game_dir) / "mods"
+        has_borderless_mod = mods_dir.is_dir() and any(
+            "borderless" in p.name.lower() for p in mods_dir.glob("*.jar")
+        )
+        effective_borderless = bool(game_cfg.get("fullscreen")) and use_borderless and has_borderless_mod
+        exclusive_fullscreen = bool(game_cfg.get("fullscreen")) and not effective_borderless
         options = {
             "username": creds["username"],
             "uuid": creds["uuid"],
@@ -1926,12 +2388,14 @@ class LauncherEngine:
             "executablePath": java_exe,
             "jvmArguments": jvm_args,
             "launcherName": "vanilla",
-            "launcherVersion": "2.2.0",
+            "launcherVersion": "2.3.0",
             "gameDirectory": str(game_dir),
-            "customResolution": True,
-            "resolutionWidth": str(game_cfg.get("width", 1280)),
-            "resolutionHeight": str(game_cfg.get("height", 720)),
         }
+        # Avoid passing --width/--height alongside --fullscreen (which forces 60Hz fallback modes in GLFW)
+        if not exclusive_fullscreen:
+            options["customResolution"] = True
+            options["resolutionWidth"] = str(game_cfg.get("width", 1280))
+            options["resolutionHeight"] = str(game_cfg.get("height", 720))
 
         try:
             cmd = _mll().command.get_minecraft_command(launch_version, MINECRAFT_DIR, options)
@@ -1940,11 +2404,17 @@ class LauncherEngine:
             launch_version = self.install_vanilla_or_loader(target_mc, target_loader, force=True)
             cmd = _mll().command.get_minecraft_command(launch_version, MINECRAFT_DIR, options)
         if game_cfg.get("fullscreen"):
-            use_borderless = bool(game_cfg.get("borderless_fullscreen", True))
-            fix_fullscreen_fps_cap(game_dir, borderless=use_borderless)
-            if not use_borderless:
+            use_borderless = bool(game_cfg.get("borderless_fullscreen", False))
+            mods_dir = Path(game_dir) / "mods"
+            has_borderless_mod = mods_dir.is_dir() and any(
+                "borderless" in p.name.lower() for p in mods_dir.glob("*.jar")
+            )
+            effective_borderless = use_borderless and has_borderless_mod
+            if auto_tune:
+                fix_fullscreen_fps_cap(game_dir, borderless=effective_borderless)
+            if not effective_borderless:
                 cmd.append("--fullscreen")
-        else:
+        elif auto_tune:
             fix_fullscreen_fps_cap(game_dir, borderless=False)
 
         join_addr = (server_address or self._config.get("quick_join_server", "") or "").strip()
@@ -2033,10 +2503,16 @@ class LauncherEngine:
             "errors": "replace",
         }
         if is_windows():
+            configure_windows_gpu_and_fullscreen(plan["java_exe"], launch_env)
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             if high_prio:
                 flags |= getattr(subprocess, "HIGH_PRIORITY_CLASS", getattr(subprocess, "ABOVE_NORMAL_PRIORITY_CLASS", 0))
             popen_kwargs["creationflags"] = flags
+        elif is_macos():
+            final_cmd, launch_env, mac_boosts = build_macos_launch_env_and_cmd(final_cmd, launch_env)
+            popen_kwargs["env"] = launch_env
+            if mac_boosts:
+                self._log(f"macOS Boost active: {'+'.join(mac_boosts)}")
         gc.collect()
         proc = subprocess.Popen(final_cmd, **popen_kwargs)
         if not is_windows() and high_prio and hasattr(os, "setpriority") and hasattr(os, "PRIO_PROCESS"):
@@ -2231,6 +2707,10 @@ class LauncherEngine:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
         size_kb = round(out_zip.stat().st_size / 1024, 1)
+        try:
+            rust_prune_backups(backups_dir, keep=10)
+        except Exception:
+            pass
         self._log(f"Profile backup saved: {out_zip.name} ({files_added} files)", "success")
         return {"path": str(out_zip), "filename": out_zip.name, "files": files_added, "size_kb": size_kb}
 
@@ -2313,7 +2793,10 @@ class LauncherEngine:
         return items
 
     def list_resource_packs(self) -> list[dict[str, Any]]:
-        return self._list_pack_folder("resourcepacks")
+        return [
+            p for p in self._list_pack_folder("resourcepacks")
+            if p.get("filename") != OBSIDIAN_MUTE_MUSIC_PACK
+        ]
 
     def import_resource_pack(self, src_path: str) -> list[dict[str, Any]]:
         src = Path(src_path)
@@ -2329,6 +2812,8 @@ class LauncherEngine:
         return self.list_resource_packs()
 
     def delete_resource_pack(self, filename: str) -> list[dict[str, Any]]:
+        if Path(filename).name == OBSIDIAN_MUTE_MUSIC_PACK:
+            return self.list_resource_packs()
         target = (self._active_game_dir() / "resourcepacks" / Path(filename).name).resolve()
         root = (self._active_game_dir() / "resourcepacks").resolve()
         if root in target.parents and target.exists():
@@ -2400,7 +2885,13 @@ class LauncherEngine:
             })
         return worlds
 
+    def _require_game_closed(self, action: str) -> None:
+        proc = getattr(self, "_active_process", None)
+        if proc is not None and proc.poll() is None:
+            raise RuntimeError(f"Close Minecraft before {action}.")
+
     def backup_world(self, world_name: str) -> dict[str, Any]:
+        self._require_game_closed("backing up a world")
         saves_dir = (self._active_game_dir() / "saves").resolve()
         target = (saves_dir / Path(world_name).name).resolve()
         if saves_dir not in target.parents or not target.is_dir():
@@ -2427,6 +2918,7 @@ class LauncherEngine:
         }
 
     def duplicate_world(self, world_name: str) -> list[dict[str, Any]]:
+        self._require_game_closed("duplicating a world")
         saves_dir = (self._active_game_dir() / "saves").resolve()
         src = (saves_dir / Path(world_name).name).resolve()
         if saves_dir not in src.parents or not src.is_dir():
@@ -2440,13 +2932,16 @@ class LauncherEngine:
         return self.list_worlds()
 
     def delete_world(self, world_name: str) -> list[dict[str, Any]]:
+        self._require_game_closed("deleting a world")
         saves_dir = (self._active_game_dir() / "saves").resolve()
         target = (saves_dir / Path(world_name).name).resolve()
-        if saves_dir in target.parents and target.is_dir():
-            shutil.rmtree(target, ignore_errors=True)
+        if saves_dir not in target.parents or not target.is_dir():
+            raise FileNotFoundError("World folder not found.")
+        shutil.rmtree(target)
         return self.list_worlds()
 
     def import_world_zip(self, zip_path: str) -> list[dict[str, Any]]:
+        self._require_game_closed("importing a world")
         src = Path(zip_path)
         if not src.exists() or not src.is_file() or src.suffix.lower() != ".zip":
             raise ValueError("Please choose a valid .zip Minecraft World.")
@@ -2776,3 +3271,224 @@ StartupWMClass=Obsidian Client
         if deps_installed:
             self._log(f"Auto-installed {len(deps_installed)} required dependency mod(s) for {title}.", "success")
         return {"kind": "mod", "title": title, "mod": main_res, "deps_installed": deps_installed, "deps_failed": deps_failed}
+
+    # ------------------------------------------------------------------
+    # Native Rust-Accelerated Diagnostics, Integrity, Conflicts & NBT
+    # ------------------------------------------------------------------
+    def check_instance_mod_conflicts(self) -> dict[str, Any]:
+        """Detect duplicate jars, duplicate mod IDs, and known mod conflicts (Rust-first)."""
+        mods_dir = self._active_game_dir() / "mods"
+        rust_res = rust_dedup_mods(mods_dir)
+        if isinstance(rust_res, dict):
+            return rust_res
+        if not mods_dir.is_dir():
+            return {"scanned": 0, "exact_duplicates": [], "duplicate_mod_ids": [], "conflicts": [], "healthy": True}
+        import hashlib
+        by_hash: dict[str, list[str]] = {}
+        by_mod_id: dict[str, list[dict[str, str]]] = {}
+        active_ids: dict[str, str] = {}
+        jars = sorted(
+            p for p in mods_dir.iterdir()
+            if p.is_file() and (p.name.lower().endswith(".jar") or p.name.lower().endswith(".jar.disabled"))
+        )
+        for jp in jars:
+            h = hashlib.sha256(jp.read_bytes()).hexdigest().lower()
+            by_hash.setdefault(h, []).append(jp.name)
+            enabled = not jp.name.lower().endswith(".disabled")
+            meta = self._read_jar_mod_meta(jp, jp.stem)
+            mod_id = str(meta.get("name") or jp.stem).strip().lower()
+            if enabled and mod_id:
+                active_ids[mod_id] = jp.name
+                by_mod_id.setdefault(mod_id, []).append({"filename": jp.name, "version": str(meta.get("version") or "")})
+        exact_dups = [{"sha256": k, "files": v} for k, v in by_hash.items() if len(v) > 1]
+        dup_ids = [{"mod_id": k, "files": v} for k, v in by_mod_id.items() if len(v) > 1]
+        pairs = (
+            ("sodium", "optifabric", "Sodium and OptiFabric conflict — remove OptiFabric for maximum FPS."),
+            ("sodium", "optifine", "Sodium and OptiFine cannot run together."),
+            ("iris", "optifabric", "Iris Shaders replaces OptiFine/OptiFabric."),
+            ("lithium", "canary", "Lithium and Canary patch the same server tick logic."),
+            ("starlight", "phosphor", "Starlight and Phosphor both replace the lighting engine."),
+            ("c2me", "threadtweak", "C2ME and ThreadTweak can cause chunk thread deadlocks."),
+        )
+        conflicts = [
+            {"mods": [a, b], "files": [active_ids[a], active_ids[b]], "reason": reason}
+            for a, b, reason in pairs
+            if a in active_ids and b in active_ids
+        ]
+        healthy = not exact_dups and not dup_ids and not conflicts
+        return {
+            "scanned": len(jars),
+            "exact_duplicates": exact_dups,
+            "duplicate_mod_ids": dup_ids,
+            "conflicts": conflicts,
+            "healthy": healthy,
+        }
+
+    def verify_instance_integrity(self) -> dict[str, Any]:
+        """Verify active instance directory structure and flag zero-byte corrupted files (Rust-first)."""
+        game_dir = self._active_game_dir()
+        rust_res = rust_verify_dir(game_dir)
+        if isinstance(rust_res, dict):
+            return rust_res
+        if not game_dir.exists():
+            return {"ok": False, "error": "Directory does not exist"}
+        files = dirs = total_bytes = zero_byte = 0
+        for p in game_dir.rglob("*"):
+            try:
+                if p.is_dir():
+                    dirs += 1
+                elif p.is_file():
+                    files += 1
+                    sz = p.stat().st_size
+                    total_bytes += sz
+                    if sz == 0:
+                        zero_byte += 1
+            except OSError:
+                continue
+        return {
+            "ok": True,
+            "path": str(game_dir),
+            "files": files,
+            "dirs": dirs,
+            "total_bytes": total_bytes,
+            "zero_byte_files": zero_byte,
+        }
+
+    def scan_all_instances_stats(self) -> dict[str, Any]:
+        """Compute storage and mod/world/screenshot telemetry across all instances (Rust-first)."""
+        instances_root = CACHE_DIR.parent / "instances"
+        rust_res = rust_scan_instances(instances_root)
+        if isinstance(rust_res, dict) and "instances" in rust_res:
+            return rust_res
+        out: list[dict[str, Any]] = []
+        if instances_root.is_dir():
+            for inst_dir in sorted(p for p in instances_root.iterdir() if p.is_dir()):
+                st = rust_dir_stats(inst_dir)
+                total_bytes = int(st.get("bytes", 0)) if isinstance(st, dict) else sum(
+                    f.stat().st_size for f in inst_dir.rglob("*") if f.is_file()
+                )
+                mods_dir = inst_dir / "mods"
+                mods_en = sum(1 for f in mods_dir.iterdir() if f.is_file() and f.name.lower().endswith(".jar")) if mods_dir.is_dir() else 0
+                mods_dis = sum(1 for f in mods_dir.iterdir() if f.is_file() and f.name.lower().endswith(".jar.disabled")) if mods_dir.is_dir() else 0
+                saves_dir = inst_dir / "saves"
+                worlds = sum(1 for d in saves_dir.iterdir() if d.is_dir()) if saves_dir.is_dir() else 0
+                shots_dir = inst_dir / "screenshots"
+                shots = sum(1 for f in shots_dir.iterdir() if f.is_file() and f.name.lower().endswith(".png")) if shots_dir.is_dir() else 0
+                out.append({
+                    "name": inst_dir.name,
+                    "path": str(inst_dir),
+                    "total_bytes": total_bytes,
+                    "size_mb": round(total_bytes / (1024 * 1024), 2),
+                    "mods_enabled": mods_en,
+                    "mods_disabled": mods_dis,
+                    "worlds_count": worlds,
+                    "screenshots_count": shots,
+                    "has_options": (inst_dir / "options.txt").is_file(),
+                    "has_crash_reports": (inst_dir / "crash-reports").is_dir() and any((inst_dir / "crash-reports").iterdir()),
+                })
+        return {"instances": out}
+
+    def search_instance_logs(self, query: str = "", max_lines: int = 120) -> dict[str, Any]:
+        """Search and summarize active instance latest.log (Rust-first)."""
+        log_path = self._active_game_dir() / "logs" / "latest.log"
+        rust_res = rust_search_logs(log_path, query=query, max_lines=max_lines)
+        if isinstance(rust_res, dict):
+            return rust_res
+        if not log_path.is_file():
+            return {"ok": False, "total_lines": 0, "error_count": 0, "warn_count": 0, "fatal_count": 0, "matches": [], "last_errors": []}
+        q = (query or "").lower()
+        limit = max(1, min(1000, int(max_lines)))
+        total = errs = warns = fatals = 0
+        matches: list[str] = []
+        last_errors: list[str] = []
+        with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.rstrip("\r\n")
+                total += 1
+                up = line.upper()
+                is_fatal = "FATAL" in up or "EXCEPTION IN THREAD" in up
+                is_err = "/ERROR]" in up or "[ERROR]" in up or "CAUSED BY:" in up
+                is_warn = "/WARN]" in up or "[WARN]" in up
+                if is_fatal:
+                    fatals += 1
+                if is_err:
+                    errs += 1
+                if is_warn:
+                    warns += 1
+                if is_fatal or is_err:
+                    last_errors.append(line)
+                    if len(last_errors) > 15:
+                        last_errors.pop(0)
+                if not q or q in line.lower():
+                    matches.append(line)
+                    if len(matches) > limit:
+                        matches.pop(0)
+        return {
+            "ok": True,
+            "total_lines": total,
+            "error_count": errs,
+            "warn_count": warns,
+            "fatal_count": fatals,
+            "matches": matches,
+            "last_errors": last_errors,
+        }
+
+    def read_minecraft_servers_dat(self) -> dict[str, Any]:
+        """Read Minecraft servers.dat NBT list from the active instance (Rust-first)."""
+        srv_path = self._active_game_dir() / "servers.dat"
+        rust_res = rust_parse_servers_dat(srv_path)
+        if isinstance(rust_res, dict):
+            return rust_res
+        return {"ok": srv_path.is_file(), "servers": []}
+
+    def auto_adapt_for_hardware(
+        self,
+        java_major: int = 21,
+        total_ram_mb: int | None = None,
+        cpu_cores: int | None = None,
+        gpu_name: str | None = None,
+        apply_to_disk: bool = True,
+    ) -> dict[str, Any]:
+        """Guaranteed smart hardware auto-adaptation (RAM clamp, GC selector, GPU-calibrated options & mod configs)."""
+        from .hardware_tuner import clamp_safe_ram_mb, detect_hardware_profile
+        prof = detect_hardware_profile(
+            total_ram_mb=total_ram_mb,
+            cpu_cores=cpu_cores,
+            gpu_name=gpu_name,
+            java_major=java_major,
+        )
+        safe_ram = clamp_safe_ram_mb(int(prof["ram_mb"]), total_ram_mb=int(prof["total_ram_mb"]))
+        min_ram = min(safe_ram, int(prof["min_ram_mb"]))
+        jvm_preset = str(prof.get("recommended_jvm_preset") or prof.get("jvm_preset") or "obsidian_ultra")
+        gpu = prof.get("gpu") or {}
+        if apply_to_disk:
+            self._config.update({
+                "ram_mb": safe_ram,
+                "min_ram_mb": min_ram,
+                "jvm_preset": jvm_preset,
+                "lite_ui": bool(prof.get("lite_ui", False)),
+                "parallel_downloads": int(prof.get("parallel_downloads", 8)),
+                "hardware_tier": str(prof.get("detected_tier", "medium")),
+            })
+            game_dir = self._active_game_dir()
+            apply_safe_game_optimizations(
+                game_dir,
+                extreme=bool(prof.get("extreme_options", False) or gpu.get("gpu_class") == "integrated_weak"),
+                force_update=False,
+            )
+            tune_performance_mod_configs(
+                game_dir,
+                overwrite=False,
+                gpu_vendor=str(gpu.get("vendor", "")),
+                gpu_class=str(gpu.get("gpu_class", "")),
+            )
+        return {
+            "sub_tier": prof["sub_tier"],
+            "detected_tier": prof["detected_tier"],
+            "ram_mb": safe_ram,
+            "min_ram_mb": min_ram,
+            "jvm_preset": jvm_preset,
+            "gpu": gpu,
+            "recommended_renderer": prof["recommended_renderer"],
+            "recommended_pack": prof["recommended_pack"],
+        }

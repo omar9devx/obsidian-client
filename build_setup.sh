@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Obsidian Client v2.2 — System Installer Builder (Linux AppImage + Windows Setup EXE)
+# Obsidian Client v2.3 — System Installer Builder (Linux AppImage + Windows Setup EXE)
 # Uses the same setup/compile/test pipeline as build.sh, then packages:
 #   - dist/ObsidianClient-Installer-<arch>.AppImage (installs Obsidian Client to system)
-#   - dist/ObsidianClient-Setup-2.2.0.exe      (NSIS Windows Setup Installer)
+#   - dist/ObsidianClient-Setup-2.3.0.exe      (NSIS Windows Setup Installer)
 # ==============================================================================
 set -euo pipefail
 
@@ -109,7 +109,7 @@ if [ "$BUILD_APPIMAGE" -eq 1 ]; then
   cat > "$INST_DIR/obsidian-client-installer.desktop" << 'DESKTOP_EOF'
 [Desktop Entry]
 Name=Install Obsidian Client
-Comment=Install Obsidian Client v2.2 onto your Linux desktop
+Comment=Install Obsidian Client v2.3 onto your Linux desktop
 Exec=obsidian-client-installer
 Icon=obsidian-client
 Type=Application
@@ -147,7 +147,7 @@ cp -f "$ICON_SRC" "$ICON_DST"
 cat > "$DESKTOP_DST" << DESKTOP
 [Desktop Entry]
 Name=Obsidian Client
-Comment=Obsidian Client v2.2 Minecraft Launcher
+Comment=Obsidian Client v2.3 Minecraft Launcher
 Exec="$INSTALLED_APP" %U
 Icon=obsidian-client
 Terminal=false
@@ -159,7 +159,7 @@ DESKTOP
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$DESKTOP_DST")" >/dev/null 2>&1 || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" >/dev/null 2>&1 || true
 
-MSG="Obsidian Client v2.2 has been installed to:\n$INSTALLED_APP\n\nAdded to your Application Menu and $BIN_LINK"
+MSG="Obsidian Client v2.3 has been installed to:\n$INSTALLED_APP\n\nAdded to your Application Menu and $BIN_LINK"
 if command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
   if zenity --question --title="Obsidian Client Installer" --text="$MSG\n\nLaunch Obsidian Client now?" --width=420 2>/dev/null; then
     nohup "$INSTALLED_APP" >/dev/null 2>&1 &
@@ -199,13 +199,13 @@ if [ "$BUILD_EXE" -eq 1 ]; then
     else
       log "Compiling Windows Setup EXE via NSIS (makensis)..."
       makensis -V2 "installer/ObsidianClientSetup.nsi"
-      ok "Built Windows Setup EXE: dist/ObsidianClient-Setup-2.2.0.exe"
+      ok "Built Windows Setup EXE: dist/ObsidianClient-Setup-2.3.0.exe"
     fi
   elif [ ! -f "dist/ObsidianClient.exe" ]; then
     warn "dist/ObsidianClient.exe not present yet (requires Wine + Windows Python or Windows)."
     warn "Once dist/ObsidianClient.exe is built, run: makensis installer/ObsidianClientSetup.nsi"
   else
-    warn "makensis (NSIS) not installed; cannot compile dist/ObsidianClient-Setup-2.2.0.exe on this host."
+    warn "makensis (NSIS) not installed; cannot compile dist/ObsidianClient-Setup-2.3.0.exe on this host."
   fi
 fi
 

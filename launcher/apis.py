@@ -18,7 +18,7 @@ from urllib3.util.retry import Retry
 
 from .config import CACHE_DIR
 
-USER_AGENT = "ObsidianClient/2.2.0 (Cross-Platform Minecraft-Java-Client)"
+USER_AGENT = "ObsidianClient/2.3.0 (Cross-Platform Minecraft-Java-Client)"
 MOJANG_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 ADOPTIUM_RELEASES_URL = "https://api.adoptium.net/v3/info/available_releases"
 ADOPTIUM_ASSETS_URL = "https://api.adoptium.net/v3/assets/latest/{major}/hotspot"
@@ -38,7 +38,7 @@ FPS_BOOST_SUITE: list[dict[str, str]] = [
     {"slug": "immediatelyfast", "name": "ImmediatelyFast", "role": "Accelerates HUD, entities, particles & GUI rendering"},
     {"slug": "modernfix", "name": "ModernFix", "role": "Much faster startup, lower memory & bug fixes"},
     {"slug": "moreculling", "name": "MoreCulling", "role": "Smart block-face & leaf culling for high FPS"},
-    {"slug": "krypton", "name": "Krypton", "role": "High-throughput Netty network stack optimization"},
+    {"slug": "language-reload", "name": "Language Reload", "role": "Instant language & resource reload with lower memory churn"},
     {"slug": "badoptimizations", "name": "BadOptimizations", "role": "Micro-optimizes lightmaps, sky, telemetry & tick overhead"},
     {"slug": "noisium", "name": "Noisium", "role": "Accelerates worldgen & chunk loading throughput"},
     {"slug": "sodium-extra", "name": "Sodium Extra", "role": "Extra particle, animation & cloud FPS controls"},
@@ -50,6 +50,15 @@ FPS_BOOST_SUITE: list[dict[str, str]] = [
     {"slug": "cubes-without-borders", "name": "Cubes Without Borders", "role": "True Borderless Fullscreen (borderless window mode)"},
     {"slug": "exordium", "name": "Exordium", "role": "Renders HUD/GUI separately so 3D world hits max FPS"},
     {"slug": "scalablelux", "name": "ScalableLux", "role": "Rewritten high-speed light engine for faster chunk loading & smoother frametimes"},
+    {"slug": "nvidium", "name": "Nvidium", "role": "NVIDIA Turing/RTX mesh-shader GPU renderer for massive FPS & render distance", "gpu_vendor": "nvidia"},
+    {"slug": "clumps", "name": "Clumps", "role": "Groups XP orbs into one entity to eliminate PvP & farm lag spikes"},
+    {"slug": "fastquit", "name": "FastQuit", "role": "Saves worlds asynchronously in background for instant world exit"},
+    {"slug": "memoryleakfix", "name": "Memory Leak Fix", "role": "Fixes vanilla Minecraft memory leaks for rock-solid 1% Lows over long sessions"},
+    {"slug": "rrls", "name": "Remove Reloading Screen", "role": "Loads resource packs asynchronously without freezing the game"},
+    {"slug": "let-me-despawn", "name": "Let Me Despawn", "role": "Prevents item-holding mobs from permanently draining entity tick budget"},
+    {"slug": "alternate-current", "name": "Alternate Current", "role": "Up to 20x faster redstone update engine with zero lag spikes"},
+    {"slug": "vmp-fabric", "name": "Very Many Players (VMP)", "role": "Optimizes entity tracking & chunk packets in crowded lobbies & SMPs"},
+    {"slug": "particle-core", "name": "Particle Core", "role": "Culls and optimizes particle rendering for smooth PvP & explosion frametimes"},
 ]
 
 _CACHE_LOCK = threading.Lock()

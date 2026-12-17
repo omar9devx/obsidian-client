@@ -109,6 +109,7 @@ def _detect_platform_info_cached() -> dict[str, Any]:
         "is_linux": is_linux(),
         "is_windows": is_windows(),
         "is_macos": is_macos(),
+        "macos_device": detect_macos_device_family(),
         "distro": distro,
         "display_server": display,
         "label": label,
@@ -122,3 +123,41 @@ def _detect_platform_info_cached() -> dict[str, Any]:
 def detect_platform_info() -> dict[str, Any]:
     """Return cached platform & Linux gaming capabilities for the UI and launch engine."""
     return dict(_detect_platform_info_cached())
+
+
+def classify_macos_model(hw_model: str) -> str:
+    """Map Apple sysctl hw.model identifier to friendly Mac family (MacBook Pro/Air, iMac, Mac mini, Mac Studio)."""
+    m = (hw_model or "").strip().lower()
+    if not m:
+        return "Mac"
+    if "macbookpro" in m:
+        return "MacBook Pro"
+    if "macbookair" in m:
+        return "MacBook Air"
+    if "macbook" in m:
+        return "MacBook"
+    if "imac" in m:
+        return "iMac"
+    if "macmini" in m:
+        return "Mac mini"
+    if "macstudio" in m:
+        return "Mac Studio"
+    if "macpro" in m:
+        return "Mac Pro"
+    return "Mac"
+
+
+def detect_macos_device_family() -> str:
+    """Detect the current MacBook / iMac / Mac desktop family on macOS."""
+    if not is_macos():
+        return ""
+    try:
+        out = subprocess.check_output(
+            ["sysctl", "-n", "hw.model"],
+            text=True,
+            timeout=1.5,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        return classify_macos_model(out)
+    except Exception:
+        return "Mac"

@@ -71,21 +71,7 @@ DEFAULT_SERVERS: list[dict[str, str]] = [
     {"id": "srv-zetrex", "name": "ZetrexMC", "address": "top.zetrex.net", "tag": "Cracked · Arabic SMP"},
 ]
 
-PARTNER_SERVERS: list[dict[str, Any]] = [
-    {
-        "id": "partner-bananasmp",
-        "name": "BananaSMP",
-        "address": "play.bananasmp.net",
-        "versions": "1.20 – 26.x",
-        "modes": ["Survival SMP", "Community", "Events", "Economy"],
-        "accent": "#FACC15",
-        "icon": "🍌",
-        "badge_en": "Official Obsidian Partner",
-        "badge_ar": "شريك رسمي لـ Obsidian Client",
-        "desc_en": "Official Obsidian Client Partner Server — enjoy a vibrant Survival SMP community, seasonal events, and smooth performance.",
-        "desc_ar": "سيرفر شريك رسمي مع Obsidian Client — استمتع بتجربة Survival SMP ممتعة ومجتمع نشيط وفعاليات مستمرة وأداء سلس.",
-    },
-]
+PARTNER_SERVERS: list[dict[str, Any]] = []
 
 FEATURED_CRACKED_SERVERS: list[dict[str, Any]] = [
     {
@@ -302,7 +288,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "width": 1280,
         "height": 720,
         "fullscreen": False,
-        "borderless_fullscreen": True,
+        "borderless_fullscreen": False,
         "close_launcher_on_start": False,
     },
     "api_keys": {
@@ -402,12 +388,12 @@ class ConfigStore:
             self._write_atomic(data)
             return data
         # I/O failures (e.g. permissions) must not be treated as corruption.
-        text = self._path.read_text(encoding="utf-8")
         try:
+            text = self._path.read_text(encoding="utf-8")
             raw = json.loads(text)
             if not isinstance(raw, dict):
                 raise ValueError("Invalid config format")
-        except (json.JSONDecodeError, ValueError):
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
             backup = self._path.with_suffix(".json.bak")
             if backup.exists():
                 import uuid
@@ -417,7 +403,7 @@ class ConfigStore:
             self._apply_env_keys(data)
             self._write_atomic(data)
             return data
-        merged = _normalize_config(_deep_merge(DEFAULT_CONFIG, raw))
+        merged = self._transform_secrets(_normalize_config(_deep_merge(DEFAULT_CONFIG, raw)), protect=False)
         self._apply_env_keys(merged)
         return merged
 
@@ -442,13 +428,87 @@ class ConfigStore:
             if val and not data.get(section, {}).get(field):
                 data.setdefault(section, {})[field] = val
 
+    @staticmethod
+    def _dpapi_protect(plaintext: str) -> str:
+        """Encrypt a secret string using Windows DPAPI (CurrentUser) when running on Windows."""
+        if os.name != "nt" or not plaintext or plaintext.startswith("dpapi:"):
+            return plaintext
+        try:
+            import base64
+            import ctypes
+            from ctypes import wintypes
+
+            class DATA_BLOB(ctypes.Structure):
+                _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+            raw = plaintext.encode("utf-8")
+            buf = ctypes.create_string_buffer(raw, len(raw))
+            blob_in = DATA_BLOB(len(raw), buf)
+            blob_out = DATA_BLOB()
+            if ctypes.windll.crypt32.CryptProtectData(
+                ctypes.byref(blob_in), None, None, None, None, 0x01, ctypes.byref(blob_out)
+            ):
+                try:
+                    enc = ctypes.string_at(blob_out.pbData, blob_out.cbData)
+                    return "dpapi:" + base64.b64encode(enc).decode("ascii")
+                finally:
+                    ctypes.windll.kernel32.LocalFree(blob_out.pbData)
+        except Exception:
+            pass
+        return plaintext
+
+    @staticmethod
+    def _dpapi_unprotect(ciphertext: str) -> str:
+        """Decrypt a Windows DPAPI-protected secret string when running on Windows."""
+        if os.name != "nt" or not ciphertext or not ciphertext.startswith("dpapi:"):
+            return ciphertext
+        try:
+            import base64
+            import ctypes
+            from ctypes import wintypes
+
+            class DATA_BLOB(ctypes.Structure):
+                _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+            raw = base64.b64decode(ciphertext[6:])
+            buf = ctypes.create_string_buffer(raw, len(raw))
+            blob_in = DATA_BLOB(len(raw), buf)
+            blob_out = DATA_BLOB()
+            if ctypes.windll.crypt32.CryptUnprotectData(
+                ctypes.byref(blob_in), None, None, None, None, 0x01, ctypes.byref(blob_out)
+            ):
+                try:
+                    dec = ctypes.string_at(blob_out.pbData, blob_out.cbData)
+                    return dec.decode("utf-8")
+                finally:
+                    ctypes.windll.kernel32.LocalFree(blob_out.pbData)
+        except Exception:
+            pass
+        return ciphertext
+
+    def _transform_secrets(self, data: dict[str, Any], protect: bool) -> dict[str, Any]:
+        fn = self._dpapi_protect if protect else self._dpapi_unprotect
+        out = copy.deepcopy(data)
+        if isinstance(out.get("accounts"), list):
+            for acc in out["accounts"]:
+                if isinstance(acc, dict):
+                    for k in ("access_token", "refresh_token"):
+                        if isinstance(acc.get(k), str) and acc[k]:
+                            acc[k] = fn(acc[k])
+        if isinstance(out.get("api_keys"), dict):
+            for k in ("curseforge_api_key", "modrinth_api_key"):
+                if isinstance(out["api_keys"].get(k), str) and out["api_keys"][k]:
+                    out["api_keys"][k] = fn(out["api_keys"][k])
+        return out
+
     def _write_atomic(self, data: dict[str, Any]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        persisted = self._transform_secrets(data, protect=True)
         tmp_path = None
         try:
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self._path.parent, delete=False) as tmp:
                 tmp_path = Path(tmp.name)
-                json.dump(data, tmp, indent=2, ensure_ascii=False)
+                json.dump(persisted, tmp, indent=2, ensure_ascii=False)
                 tmp.flush()
                 try:
                     os.fsync(tmp.fileno())

@@ -83,6 +83,26 @@ def create_diagnostics(app_dir: Path, game_dir: Path, config: dict[str, Any],
         "native_gui_enabled": False,
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+    try:
+        from .rust_bridge import rust_search_logs, rust_system_info, rust_verify_dir
+        sys_info = rust_system_info()
+        if isinstance(sys_info, dict):
+            summary["rust_system_info"] = sys_info
+        dir_chk = rust_verify_dir(game_dir)
+        if isinstance(dir_chk, dict):
+            summary["game_dir_integrity"] = dir_chk
+        latest_log = Path(game_dir) / "logs" / "latest.log"
+        if latest_log.is_file():
+            log_scan = rust_search_logs(latest_log, "", 60)
+            if isinstance(log_scan, dict):
+                summary["latest_log_stats"] = {
+                    "total_lines": log_scan.get("total_lines", 0),
+                    "error_count": log_scan.get("error_count", 0),
+                    "warn_count": log_scan.get("warn_count", 0),
+                    "fatal_count": log_scan.get("fatal_count", 0),
+                }
+    except Exception:
+        pass
     console_lines = []
     for entry in logs[-500:]:
         message = str(entry.get("message", ""))
@@ -97,6 +117,13 @@ def create_diagnostics(app_dir: Path, game_dir: Path, config: dict[str, Any],
         "startup.log": _tail(Path(app_dir) / "diagnostics" / "startup.log"),
         "READ-ME.txt": "This archive was created locally; it has not been uploaded. Review every file before sharing. Redaction is best effort and may miss personal information. No world files, account configuration or screenshots are included.\n",
     }
+    try:
+        from .rust_bridge import rust_build_diagnostics
+        rust_diag = rust_build_diagnostics(out, files, secret_values)
+        if isinstance(rust_diag, dict) and rust_diag.get("ok") and out.is_file():
+            return out
+    except Exception:
+        pass
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(dir=dest_dir, prefix=".diagnostic-", suffix=".part", delete=False) as f:

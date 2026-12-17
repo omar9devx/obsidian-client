@@ -1,10 +1,10 @@
 [package]
 name = "obsidian-core"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2021"
 license = "MIT"
 authors = ["Obsidian Client Contributors"]
-description = "Native Rust accelerator for Obsidian Client: parallel downloads, SHA-1/SHA-256 verification, safe ZIP/natives extraction, Minecraft SLP pinger, .jar/world/pack scanning, backups, and crash log analysis"
+description = "Native 34-command Rust core for Obsidian Client: parallel downloads, asset auditing, GPU/disk probing, .mrpack & NBT parsing, mod conflict detection, SHA-1/256 verification, and batch RPC"
 
 [dependencies]
 base64 = "0.22"
@@ -12,12 +12,21 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha1 = "0.10"
 sha2 = "0.10"
-ureq = { version = "2.10", features = ["tls"] }
+ureq = { version = "2.10", default-features = false, features = ["tls", "gzip"] }
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 [profile.release]
-opt-level = 2
+opt-level = "z"
 lto = "thin"
 codegen-units = 8
 strip = true
 panic = "abort"
+
+[profile.release.package.sha1]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3

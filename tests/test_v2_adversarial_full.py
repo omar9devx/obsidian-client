@@ -1,4 +1,4 @@
-"""Obsidian Client v2.2 — Brutal Adversarial & Full-System Verification Suite."""
+"""Obsidian Client v2.3 — Brutal Adversarial & Full-System Verification Suite."""
 
 from __future__ import annotations
 
@@ -33,14 +33,14 @@ class _IdAndI18nParser(HTMLParser):
 
 
 class TestV2ReleasePromotionAndIntegrity(unittest.TestCase):
-    """Ensure full v2.2.0 promotion with zero leftover beta branding."""
+    """Ensure full v2.3.0 promotion with zero leftover beta branding."""
 
     def test_version_constants_are_full_v2(self) -> None:
         from launcher import __version__
         from launcher.apis import USER_AGENT
 
-        self.assertEqual(__version__, "2.2.0")
-        self.assertIn("ObsidianClient/2.2.0", USER_AGENT)
+        self.assertEqual(__version__, "2.3.0")
+        self.assertIn("ObsidianClient/2.3.0", USER_AGENT)
         self.assertNotIn("beta", __version__.lower())
         self.assertNotIn("beta", USER_AGENT.lower())
 
@@ -82,7 +82,7 @@ class TestV2ReleasePromotionAndIntegrity(unittest.TestCase):
         self.assertNotIn("Majed Abualhanud", lic)
 
         cargo = (ROOT / "rust_core/Cargo.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "2.2.0"', cargo)
+        self.assertIn('version = "2.3.0"', cargo)
         self.assertIn('license = "MIT"', cargo)
 
     def test_all_launcher_modules_import_cleanly(self) -> None:
@@ -355,10 +355,7 @@ class TestFrontendHTMLJSCSSAndI18nStrict(unittest.TestCase):
         self.assertEqual(dups, [], f"Duplicate HTML IDs found: {dups}")
 
         shift_btn = re.search(r'<button[^>]*data-tab="shiftgui"[^>]*>', html_text)
-        self.assertIsNotNone(shift_btn)
-        tag = shift_btn.group(0)
-        self.assertIn("hidden", tag)
-        self.assertIn('aria-hidden="true"', tag)
+        self.assertIsNone(shift_btn, "Shift GUI sidebar button must be removed in v2.3")
 
     def test_i18n_en_and_ar_have_zero_empty_values_and_full_parity(self) -> None:
         from launcher.i18n import TRANSLATIONS
@@ -374,7 +371,7 @@ class TestFrontendHTMLJSCSSAndI18nStrict(unittest.TestCase):
 
 
 class TestV21SonarSizeLightweightAndRust20(unittest.TestCase):
-    """Verify v2.2 Sonar fix, lightweight UI, smaller spec, FPS boost, and 20 Rust commands."""
+    """Verify v2.3 Sonar fix, lightweight UI, smaller spec, FPS boost, and 20 Rust commands."""
 
     def test_sonar_compatibility_and_extra_fps_flags(self) -> None:
         from launcher.fps_optimizer import build_linux_launch_env_and_cmd, build_optimized_jvm_args
@@ -477,7 +474,7 @@ class TestV21HardcoreStressAndInvariants(unittest.TestCase):
         ):
             content = (ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn("2.0.0", content, f"Stale 2.0.0 found in {rel}")
-            self.assertIn("2.2.0", content, f"Missing 2.2.0 in {rel}")
+            self.assertIn("2.3.0", content, f"Missing 2.2.0 in {rel}")
 
     def test_live_rust_core_deep_subcommands_when_executable(self) -> None:
         bin_path = ROOT / "bin/obsidian-core"
@@ -540,7 +537,7 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
         frame = _encode_ipc_frame(0, {"v": 1, "client_id": "123"})
         self.assertEqual(len(frame[:8]), 8)
 
-        mgr = DiscordRPCManager(app_version="2.2.0")
+        mgr = DiscordRPCManager(app_version="2.3.0")
         mgr.configure(enabled=False, show_server=False)
         res = mgr.update_presence(phase="launcher")
         self.assertFalse(res["enabled"])
@@ -548,16 +545,16 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
     def test_github_updater_semver_latest_and_non_destructive_update(self) -> None:
         from launcher.updater import check_for_launcher_update, parse_semver
 
-        self.assertEqual(parse_semver("v2.2.0"), (2, 2, 0))
-        self.assertGreater(parse_semver("v2.3.0"), parse_semver("2.2.0"))
-        self.assertEqual(parse_semver("V2.2"), (2, 2, 0))
+        self.assertEqual(parse_semver("v2.3.0"), (2, 3, 0))
+        self.assertGreater(parse_semver("v2.4.0"), parse_semver("2.3.0"))
+        self.assertEqual(parse_semver("V2.3"), (2, 3, 0))
 
         fake_latest = mock.MagicMock()
         fake_latest.status_code = 200
         fake_latest.json.return_value = {
-            "tag_name": "v2.2.0",
-            "name": "Obsidian Client v2.2.0",
-            "html_url": "https://github.com/omar9devx/obsidian-client/releases/tag/v2.2.0",
+            "tag_name": "v2.3.0",
+            "name": "Obsidian Client v2.3.0",
+            "html_url": "https://github.com/omar9devx/obsidian-client/releases/tag/v2.3.0",
             "body": "Latest",
             "assets": [],
         }
@@ -569,9 +566,9 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
         fake_newer = mock.MagicMock()
         fake_newer.status_code = 200
         fake_newer.json.return_value = {
-            "tag_name": "v2.3.0",
-            "name": "Obsidian Client v2.3.0",
-            "html_url": "https://github.com/omar9devx/obsidian-client/releases/tag/v2.3.0",
+            "tag_name": "v2.4.0",
+            "name": "Obsidian Client v2.4.0",
+            "html_url": "https://github.com/omar9devx/obsidian-client/releases/tag/v2.4.0",
             "body": "Faster!",
             "assets": [
                 {
@@ -585,7 +582,7 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
             res_new = check_for_launcher_update()
         self.assertFalse(res_new["up_to_date"])
         self.assertTrue(res_new["update_available"])
-        self.assertEqual(res_new["latest_version"], "2.3.0")
+        self.assertEqual(res_new["latest_version"], "2.4.0")
 
 
 
@@ -593,15 +590,15 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
         from launcher.updater import _build_windows_portable_swap_script, _select_platform_asset
 
         assets = [
-            {"name": "ObsidianClient-Setup-2.2.0.exe", "browser_download_url": "https://github.com/x/Setup.exe"},
+            {"name": "ObsidianClient-Setup-2.3.0.exe", "browser_download_url": "https://github.com/x/Setup.exe"},
             {"name": "ObsidianClient.exe", "browser_download_url": "https://github.com/x/ObsidianClient.exe"},
             {"name": "ObsidianClient-x86_64.AppImage", "browser_download_url": "https://github.com/x/Obsidian.AppImage"},
         ]
         portable_pick = _select_platform_asset(assets, is_win=True, win_installed=False)
         setup_pick = _select_platform_asset(assets, is_win=True, win_installed=True)
-        linux_pick = _select_platform_asset(assets, is_win=False)
+        linux_pick = _select_platform_asset(assets, is_win=False, is_mac=False)
         self.assertEqual(portable_pick["name"], "ObsidianClient.exe")
-        self.assertEqual(setup_pick["name"], "ObsidianClient-Setup-2.2.0.exe")
+        self.assertEqual(setup_pick["name"], "ObsidianClient-Setup-2.3.0.exe")
         self.assertEqual(linux_pick["name"], "ObsidianClient-x86_64.AppImage")
 
         bat = _build_windows_portable_swap_script(Path("C:/tmp/new.exe"), Path("C:/Portable/ObsidianClient.exe"), 4242)
@@ -622,7 +619,7 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
             self.assertNotIn("currentColor", svg, f"{icon_name} still uses currentColor")
 
         css = (ROOT / "ui" / "styles.css").read_text(encoding="utf-8")
-        self.assertIn("z-index: 9999", css)
+        self.assertIn("z-index: 999999", css)
         self.assertIn('html[data-perf="lite"]', css)
 
         app_js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
@@ -646,6 +643,86 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
         reqs = (ROOT / "requirements.txt").read_text(encoding="utf-8")
         self.assertNotIn("PySide6>=", reqs)
 
+
+
+    def test_v2_3_tooltip_portal_mods_tab_frame_pacing_and_contrast(self) -> None:
+        from launcher.fps_optimizer import build_optimized_jvm_args
+        from launcher.hardware_tuner import compute_tier_profile
+
+        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn('data-tab="shiftgui"', html)
+        self.assertIn('data-tab="mods"', html)
+        self.assertIn('data-tab="modpacks"', html)
+        self.assertIn('id="obsidian-rail-tooltip"', html)
+
+        js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("function wireRailTooltipPortal()", js)
+        self.assertIn('tabId === "mods"', js)
+
+        css = (ROOT / "ui" / "styles.css").read_text(encoding="utf-8")
+        self.assertIn(".obsidian-floating-tooltip", css)
+        self.assertIn("z-index: 999999", css)
+        self.assertIn("[hidden] { display: none !important; }", css)
+
+        jvm = build_optimized_jvm_args("obsidian_ultra", 21, 1024, 4096)
+        self.assertIn("-XX:MaxGCPauseMillis=10", jvm)
+        self.assertIn("-XX:G1MixedGCCountTarget=8", jvm)
+        self.assertIn("-XX:G1PeriodicGCInterval=0", jvm)
+
+        low_prof = compute_tier_profile("ultra_low", total_ram_mb=4096, cpu_cores=2)
+        self.assertTrue(low_prof["lite_ui"])
+        self.assertTrue(low_prof["disable_animations"])
+        self.assertEqual(low_prof["telemetry_interval_ms"], 15000)
+
+        rs = (ROOT / "rust_core" / "src" / "main.rs").read_text(encoding="utf-8")
+        self.assertIn('"verify-dir"', rs)
+        spec = (ROOT / "ObsidianClient.spec").read_text(encoding="utf-8")
+        self.assertIn("optimize=2", spec)
+
+
+
+    def test_v2_3_practical_controls_and_palette(self) -> None:
+        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        css = (ROOT / "ui" / "styles.css").read_text(encoding="utf-8")
+        for needle in (
+            'id="btn-hero-mods"',
+            'id="btn-open-mods-folder"',
+            'id="play-ram-select"',
+            'id="btn-play-auto-ram"',
+            'id="play-preset-select"',
+            'id="play-fullscreen-toggle"',
+            'id="btn-modhub-import-jar"',
+            'id="btn-modhub-open-mods"',
+            'id="palette-search"',
+        ):
+            self.assertIn(needle, html)
+        self.assertIn("altTabs", js)
+        self.assertIn("_hudModCount", js)
+        self.assertIn(".drawer-quick-perf-row", css)
+        spec = (ROOT / "ObsidianClient.spec").read_text(encoding="utf-8")
+        nsi = (ROOT / "installer" / "ObsidianClientSetup.nsi").read_text(encoding="utf-8")
+        self.assertIn("upx=False", spec)
+        self.assertIn("installer/version_info.txt", spec)
+        self.assertTrue((ROOT / "installer" / "version_info.txt").exists())
+        self.assertIn("VIProductVersion", nsi)
+        self.assertNotIn("/SOLID lzma", nsi)
+        from launcher.engine import LauncherEngine
+        for pid in ("pvp_pro", "smp_shaders", "potato_ultra"):
+            self.assertIn(pid, LauncherEngine.PLAYSTYLE_PACKS)
+            self.assertTrue(LauncherEngine.PLAYSTYLE_PACKS[pid]["mods"])
+        self.assertIn('id="home-quickplay-strip"', html)
+        self.assertIn('id="btn-home-quick-join"', html)
+        self.assertIn('data-playstyle-pack="pvp_pro"', html)
+        self.assertIn("playstyle_pack_done", js)
+        from launcher.fps_optimizer import AIKAR_FLAGS, FPS_FLAGS
+        self.assertEqual(len(AIKAR_FLAGS), len(set(AIKAR_FLAGS)))
+        self.assertEqual(len(FPS_FLAGS), len(set(FPS_FLAGS)))
+        rs_src = (ROOT / "rust_core" / "src" / "main.rs").read_text(encoding="utf-8")
+        self.assertNotIn(".unwrap()", rs_src)
+        self.assertIn('data-game-running="true"', css)
+        self.assertIn("content-visibility: auto", css)
+        self.assertIn("dataset.gameRunning", js)
 
 if __name__ == "__main__":
     unittest.main()

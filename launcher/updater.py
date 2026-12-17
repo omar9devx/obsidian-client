@@ -50,11 +50,15 @@ def _select_platform_asset(
     *,
     is_win: bool | None = None,
     win_installed: bool | None = None,
+    is_mac: bool | None = None,
+    mac_arch: str | None = None,
 ) -> dict[str, Any] | None:
     if not assets:
         return None
     on_win = sys.platform.startswith("win") if is_win is None else is_win
-    arch = "aarch64" if ("aarch64" in os.uname().machine.lower() if hasattr(os, "uname") else False) else "x86_64"
+    on_mac = (sys.platform == "darwin") if is_mac is None else is_mac
+    mach = (mac_arch or (os.uname().machine if hasattr(os, "uname") else "x86_64")).lower()
+    arch = "arm64" if ("arm64" in mach or "aarch64" in mach) else "x86_64"
 
     if on_win:
         installed = is_windows_installed_mode() if win_installed is None else win_installed
@@ -71,11 +75,25 @@ def _select_platform_asset(
         for asset in assets:
             if str(asset.get("name") or "").lower().endswith(".exe"):
                 return asset
+    elif on_mac:
+        arch_tokens = ("arm64", "aarch64", "apple-silicon") if arch == "arm64" else ("x86_64", "intel")
+        for asset in assets:
+            low = str(asset.get("name") or "").lower()
+            if low.endswith(".dmg") and (any(t in low for t in arch_tokens) or "universal" in low):
+                return asset
+        for asset in assets:
+            if str(asset.get("name") or "").lower().endswith(".dmg"):
+                return asset
+        for asset in assets:
+            low = str(asset.get("name") or "").lower()
+            if low.endswith(".zip") and ("macos" in low or "darwin" in low):
+                return asset
     else:
+        linux_arch = "aarch64" if arch == "arm64" else "x86_64"
         for asset in assets:
             name = str(asset.get("name") or "")
             low = name.lower()
-            if low.endswith(".appimage") and "installer" not in low and (arch in low or "x86_64" in low):
+            if low.endswith(".appimage") and "installer" not in low and (linux_arch in low or "x86_64" in low):
                 return asset
         for asset in assets:
             if str(asset.get("name") or "").lower().endswith(".appimage"):
@@ -107,7 +125,35 @@ def check_for_launcher_update(timeout: float = 10.0) -> dict[str, Any]:
     latest_tuple = parse_semver(tag)
     current_tuple = parse_semver(__version__)
     is_newer = latest_tuple > current_tuple
-    asset = _select_platform_asset(data.get("assets") or [])
+    assets = data.get("assets") or []
+    asset = _select_platform_asset(assets)
+    asset_name = str(asset.get("name") or "") if asset else ""
+    asset_sha256 = ""
+    if asset_name:
+        # Look for SHA256SUMS.txt / checksums.txt / <asset_name>.sha256 in the same GitHub release
+        for cand in assets:
+            cname = str(cand.get("name") or "").lower()
+            curl = str(cand.get("browser_download_url") or "")
+            if not _is_allowed_release_url(curl):
+                continue
+            if cname in ("sha256sums.txt", "checksums.txt", "sha256.txt", f"{asset_name.lower()}.sha256"):
+                try:
+                    cresp = requests.get(curl, headers=headers, timeout=timeout)
+                    if cresp.ok:
+                        for line in cresp.text.splitlines():
+                            parts = line.strip().split()
+                            if len(parts) == 1 and len(parts[0]) == 64 and cname.endswith(".sha256"):
+                                asset_sha256 = parts[0].lower()
+                                break
+                            if len(parts) >= 2 and len(parts[0]) == 64:
+                                base = Path(parts[1].lstrip("*").lstrip("./")).name.lower()
+                                if base == asset_name.lower():
+                                    asset_sha256 = parts[0].lower()
+                                    break
+                except Exception:
+                    pass
+                if asset_sha256:
+                    break
 
     return {
         "ok": True,
@@ -120,9 +166,10 @@ def check_for_launcher_update(timeout: float = 10.0) -> dict[str, Any]:
         "release_url": str(data.get("html_url") or RELEASES_PAGE_URL),
         "release_notes": str(data.get("body") or "")[:4000],
         "published_at": str(data.get("published_at") or ""),
-        "asset_name": str(asset.get("name") or "") if asset else "",
+        "asset_name": asset_name,
         "asset_url": str(asset.get("browser_download_url") or "") if asset else "",
         "asset_size": int(asset.get("size") or 0) if asset else 0,
+        "asset_sha256": asset_sha256,
     }
 
 
@@ -134,6 +181,11 @@ def backup_user_config_before_update() -> Path:
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
         if CONFIG_PATH.is_file():
             zf.write(CONFIG_PATH, "config.json")
+    if os.name != "nt":
+        try:
+            os.chmod(out_zip, 0o600)
+        except OSError:
+            pass
     return out_zip
 
 
@@ -154,11 +206,73 @@ def _build_windows_portable_swap_script(staged_exe: Path, target_exe: Path, pid:
     )
 
 
-def apply_launcher_update(asset_url: str, asset_name: str = "") -> dict[str, Any]:
-    """Download and apply an update safely without touching user data, profiles, or worlds."""
+def verify_update_sha256(file_path: Path, expected_or_manifest: str | Path) -> dict[str, Any]:
+    """Verify an update archive's SHA-256 using native Rust core with Python hashlib fallback."""
+    try:
+        from .rust_bridge import rust_sha256_verify
+        rust_res = rust_sha256_verify(file_path, expected_or_manifest)
+        if isinstance(rust_res, dict) and "ok" in rust_res:
+            return rust_res
+    except Exception:
+        pass
+    import hashlib
+    h = hashlib.sha256()
+    size = 0
+    with open(file_path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            h.update(chunk)
+    actual = h.hexdigest().lower()
+    exp_str = str(expected_or_manifest).strip()
+    expected = ""
+    exp_path = Path(exp_str)
+    if exp_path.is_file():
+        target = file_path.name.lower()
+        for line in exp_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and len(parts[0]) == 64:
+                base = Path(parts[1].lstrip("*").lstrip("./")).name.lower()
+                if base == target:
+                    expected = parts[0].lower()
+                    break
+    else:
+        expected = exp_str.lower()
+    return {"ok": bool(expected and actual == expected), "actual": actual, "expected": expected, "bytes": size}
+
+
+def _is_allowed_release_url(url: str) -> bool:
+    """Allow only official omar9devx/obsidian-client GitHub release download URLs (no path traversal)."""
+    from urllib.parse import unquote, urlparse
+    u = (url or "").strip()
+    parsed = urlparse(u)
+    if parsed.scheme != "https" or parsed.netloc.lower() != "github.com":
+        return False
+    decoded_path = unquote(unquote(parsed.path))
+    if ".." in parsed.path or ".." in decoded_path or "\\" in parsed.path or "\\" in decoded_path:
+        return False
+    prefix = f"/{GITHUB_OWNER.lower()}/{GITHUB_REPO.lower()}/releases/download/"
+    return parsed.path.lower().startswith(prefix) and len(parsed.path) > len(prefix)
+
+
+def _is_valid_sha256_input(expected_sha256: str) -> bool:
+    exp = (expected_sha256 or "").strip()
+    if not exp:
+        return False
+    if Path(exp).is_file():
+        return True
+    return len(exp) == 64 and all(c in "0123456789abcdefABCDEF" for c in exp)
+
+
+def apply_launcher_update(asset_url: str, asset_name: str = "", expected_sha256: str = "") -> dict[str, Any]:
+    """Download and apply an update safely with mandatory repo-pinning & SHA-256 verification."""
     url = (asset_url or "").strip()
-    if not url.startswith("https://github.com/") and not url.startswith("https://objects.githubusercontent.com/"):
-        raise ValueError("Invalid GitHub release download URL.")
+    if not _is_allowed_release_url(url):
+        raise ValueError(f"Invalid release URL: only https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/ is permitted.")
+    if not _is_valid_sha256_input(expected_sha256):
+        raise ValueError("Mandatory SHA-256 checksum (64-hex or manifest file) is required to apply launcher updates.")
 
     backup_path = backup_user_config_before_update()
     updates_dir = APP_DIR / "updates"
@@ -172,6 +286,11 @@ def apply_launcher_update(asset_url: str, asset_name: str = "") -> dict[str, Any
             for chunk in resp.iter_content(chunk_size=65536):
                 if chunk:
                     fh.write(chunk)
+
+    ver = verify_update_sha256(tmp_file, expected_sha256)
+    if not ver.get("ok"):
+        tmp_file.unlink(missing_ok=True)
+        raise ValueError(f"Update SHA-256 verification failed (expected {ver.get('expected')}, got {ver.get('actual')}).")
 
     appimage_env = os.environ.get("APPIMAGE", "").strip()
     installed_appimage = APP_DIR / "ObsidianClient.AppImage"
@@ -222,6 +341,19 @@ def apply_launcher_update(asset_url: str, asset_name: str = "") -> dict[str, Any
                 "backup_path": str(backup_path),
                 "message": f"Portable update staged ({target_exe}). Close Obsidian Client to finish swapping automatically.",
             }
+
+    if sys.platform == "darwin" and safe_name.lower().endswith(".dmg"):
+        final_dmg = updates_dir / safe_name
+        shutil.move(str(tmp_file), str(final_dmg))
+        subprocess.Popen(["open", str(final_dmg)], close_fds=True)
+        return {
+            "ok": True,
+            "applied": True,
+            "restart_required": True,
+            "target_path": str(final_dmg),
+            "backup_path": str(backup_path),
+            "message": f"Opened macOS update disk image ({final_dmg}). Drag ObsidianClient.app to Applications to finish updating.",
+        }
 
     final_pkg = updates_dir / safe_name
     shutil.move(str(tmp_file), str(final_pkg))

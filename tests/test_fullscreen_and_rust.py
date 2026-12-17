@@ -28,9 +28,12 @@ class TestFullscreenFpsAndRustExpansion(unittest.TestCase):
     def test_linux_env_unlocks_fullscreen_gsync_vrr_and_frame_queue(self):
         with patch("pathlib.Path.exists", return_value=True):
             _cmd, env, _boosts = fps_optimizer.build_linux_launch_env_and_cmd(["java"], force_linux=True)
-        self.assertEqual(env.get("__GL_GSYNC_ALLOWED"), "0")
-        self.assertEqual(env.get("__GL_VRR_ALLOWED"), "0")
+        self.assertNotIn("__GL_GSYNC_ALLOWED", env)
+        self.assertNotIn("__GL_VRR_ALLOWED", env)
         self.assertEqual(env.get("__GL_MaxFramesAllowed"), "2")
+        self.assertEqual(env.get("__GL_TripleBuffer"), "0")
+        self.assertEqual(env.get("__GL_ExperimentalPerfStrategy"), "1")
+        self.assertEqual(env.get("KWIN_DRM_ALLOW_TEARING"), "1")
         self.assertEqual(env.get("KWIN_USE_BUFFER_AGE"), "0")
         self.assertEqual(env.get("vblank_mode"), "0")
         self.assertEqual(env.get("__GL_SYNC_TO_VBLANK"), "0")

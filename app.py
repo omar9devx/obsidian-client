@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import shutil
@@ -102,7 +103,7 @@ from launcher.rust_bridge import ensure_rust_core_ready, get_rust_core_status
 from launcher.i18n import get_translations
 from launcher.java_manager import JavaManager
 from launcher.hardware_tuner import compute_tier_profile, detect_hardware_profile
-from launcher.platform_utils import detect_platform_info, is_linux, is_windows
+from launcher.platform_utils import detect_platform_info, is_linux, is_macos, is_windows
 from launcher.skins import SkinManager
 
 
@@ -128,6 +129,17 @@ def _public_config(config: dict[str, Any]) -> dict[str, Any]:
     config = dict(config)
     if isinstance(config.get("accounts"), list):
         config["accounts"] = [_public_account(a) if isinstance(a, dict) else a for a in config["accounts"]]
+    if isinstance(config.get("api_keys"), dict):
+        raw_keys = config["api_keys"]
+        config["api_keys"] = {
+            "microsoft_client_id": "",
+            "microsoft_redirect_uri": str(raw_keys.get("microsoft_redirect_uri") or ""),
+            "curseforge_api_key": "",
+            "modrinth_api_key": "",
+            "microsoft_client_id_configured": bool(raw_keys.get("microsoft_client_id")),
+            "curseforge_api_key_configured": bool(raw_keys.get("curseforge_api_key")),
+            "modrinth_api_key_configured": bool(raw_keys.get("modrinth_api_key")),
+        }
     return config
 
 
@@ -218,6 +230,7 @@ class LauncherBridge:
                 pass
         else:
             for cmd in (
+                (["pbcopy"] if sys.platform == "darwin" else ["wl-copy"]),
                 ["wl-copy"],
                 ["xclip", "-selection", "clipboard"],
                 ["xsel", "--clipboard", "--input"],
@@ -334,9 +347,9 @@ class LauncherBridge:
         except Exception as exc:
             return {"ok": False, "up_to_date": True, "update_available": False, "error": str(exc)}
 
-    def apply_launcher_update(self, asset_url: str = "", asset_name: str = "") -> dict[str, Any]:
+    def apply_launcher_update(self, asset_url: str = "", asset_name: str = "", expected_sha256: str = "") -> dict[str, Any]:
         try:
-            return _apply_updater(asset_url=asset_url, asset_name=asset_name)
+            return _apply_updater(asset_url=asset_url, asset_name=asset_name, expected_sha256=expected_sha256)
         except Exception as exc:
             return {"ok": False, "applied": False, "error": str(exc)}
 
@@ -370,7 +383,7 @@ class LauncherBridge:
     def list_instances(self) -> list[dict[str, Any]]:
         return self._engine.list_instances()
 
-    def create_instance(self, name: str, mc_version: str, loader: str = "vanilla") -> dict[str, Any]:
+    def create_instance(self, name: str, mc_version: str, loader: str = "fabric") -> dict[str, Any]:
         return self._engine.create_instance(name, mc_version, loader)
 
     def select_instance(self, instance_id: str) -> dict[str, Any]:
@@ -401,6 +414,12 @@ class LauncherBridge:
     def delete_instance_mod(self, filename: str) -> list[dict[str, Any]]:
         return self._engine.delete_instance_mod(filename)
 
+    def check_mod_conflicts(self, candidate_slug: str = "", candidate_name: str = "", candidate_filename: str = "") -> dict[str, Any]:
+        return self._engine.check_mod_conflicts(candidate_slug, candidate_name, candidate_filename)
+
+    def disable_conflicting_mods(self, filenames: list[str]) -> list[dict[str, Any]]:
+        return self._engine.disable_conflicting_mods(filenames)
+
     def install_fps_boost_suite(self, mc_version: str = "", loader: str = "") -> dict[str, Any]:
         def run() -> None:
             try:
@@ -412,6 +431,18 @@ class LauncherBridge:
 
         threading.Thread(target=run, daemon=True).start()
         return {"started": True}
+
+    def install_playstyle_pack(self, pack_id: str = "pvp_pro", mc_version: str = "", loader: str = "") -> dict[str, Any]:
+        def run() -> None:
+            try:
+                res = self._engine.install_playstyle_pack(pack_id, mc_version, loader)
+                self._emit_event("playstyle_pack_done", res)
+            except Exception as exc:
+                self._emit_event("launch_error", {"message": str(exc)})
+                self._emit_event("progress", {"stage": "Idle", "percent": 0, "active": False})
+
+        threading.Thread(target=run, daemon=True).start()
+        return {"started": True, "pack_id": pack_id}
 
     def optimize_game_options_now(self, extreme: bool = False) -> dict[str, Any]:
         return self._engine.optimize_game_options_now(extreme=bool(extreme))
@@ -450,6 +481,39 @@ class LauncherBridge:
         self._config.set("network.parallel_connections", clamped)
         return {"workers": clamped, "state": self._engine.downloads.get_state()}
 
+    def ui_rank_palette(self, query: str = "") -> dict[str, Any]:
+        """Rank Command Palette actions via native Rust ui_engine (with lightweight fallback)."""
+        from launcher.rust_bridge import rust_ui_rank_palette
+        res = rust_ui_rank_palette(query)
+        if isinstance(res, dict) and isinstance(res.get("items"), list):
+            return res
+        q = (query or "").strip().lower()
+        catalog = [
+            {"id": "launch", "label": "🚀 Launch Obsidian Client (Ctrl+Enter)", "kw": "play start run game launch"},
+            {"id": "mods", "label": "🧩 Browse & Install Mods (Alt+2)", "kw": "mods modrinth curseforge jar sodium iris"},
+            {"id": "import_jar", "label": "➕ Import Local Mod (.jar)", "kw": "import add local jar mod file"},
+            {"id": "open_mods", "label": "📂 Open Active Mods Folder", "kw": "folder mods directory files"},
+            {"id": "open_instance", "label": "📁 Open Active Profile Folder", "kw": "folder instance profile directory"},
+            {"id": "fps_boost", "label": "⚡ Run 1-Click FPS Boost", "kw": "fps boost optimize turbo speed lag vulkan"},
+            {"id": "auto_ram", "label": "🧠 Auto-Tune RAM for This PC", "kw": "ram memory auto tune java zgc"},
+            {"id": "modpacks", "label": "📦 Browse Modpacks (Alt+3)", "kw": "modpacks packs mrpack"},
+            {"id": "servers", "label": "🌐 Open Servers Hub (Alt+4)", "kw": "servers multiplayer ping ip connect"},
+            {"id": "preflight", "label": "🩺 Run Pre-Flight System & Vulkan Health Check", "kw": "preflight health doctor vulkan check"},
+            {"id": "update", "label": "🔄 Check for Launcher Updates", "kw": "update version github release"},
+            {"id": "import_profile", "label": "📦 Import Portable Profile (.obsprofile.zip)", "kw": "import portable profile backup zip"},
+            {"id": "content", "label": "🌍 Open Worlds, Resource Packs & Shaders Hub", "kw": "worlds shaders resourcepacks screenshots"},
+            {"id": "clean_cache", "label": "🧹 Turbo Clean Cache & RAM", "kw": "clean cache ram free"},
+            {"id": "toggle_theme", "label": "🎨 Switch Dark OLED / Pearl Light Theme", "kw": "theme dark light mode color"},
+            {"id": "toggle_lang", "label": "🌐 Switch English / العربية", "kw": "language arabic english ar en"},
+            {"id": "console", "label": "🖥️ Open Live Console", "kw": "console logs crash debug"},
+        ]
+        items = [
+            {"id": a["id"], "label": a["label"], "score": 100}
+            for a in catalog
+            if not q or q in a["label"].lower() or q in a["kw"]
+        ]
+        return {"ok": True, "items": items, "engine": "python"}
+
     def get_rust_core_status(self) -> dict[str, Any]:
         return get_rust_core_status()
 
@@ -474,19 +538,28 @@ class LauncherBridge:
         rpc_user = str(acc.get("username") or "")
         self._rpc.update_async(phase="launching", mc_version=rpc_ver, loader=rpc_loader, server=server_address, username=rpc_user)
 
+        is_fs_launch = bool(self._config.get("game.fullscreen", False))
+
         def _on_start() -> None:
+            gc.collect()
             self._rpc.update_async(phase="playing", mc_version=rpc_ver, loader=rpc_loader, server=server_address, username=rpc_user, reset_timer=True)
-            if self._window and self._config.get("game.close_launcher_on_start", False):
+            if self._window:
                 try:
-                    self._window.hide()
+                    if self._config.get("game.close_launcher_on_start", False):
+                        self._window.hide()
+                    elif is_fs_launch:
+                        self._window.minimize()
                 except Exception:
                     pass
 
         def _on_exit(_code: int) -> None:
             self._rpc.update_async(phase="launcher", mc_version=rpc_ver, loader=rpc_loader, reset_timer=True)
-            if self._window and self._config.get("game.close_launcher_on_start", False):
+            if self._window:
                 try:
-                    self._window.show()
+                    if self._config.get("game.close_launcher_on_start", False):
+                        self._window.show()
+                    elif is_fs_launch:
+                        self._window.restore()
                 except Exception:
                     pass
 
@@ -1127,6 +1200,15 @@ class LauncherBridge:
                 "title": "Linux Vulkan & Display Guard",
                 "detail": gpu_detail,
             })
+        elif is_macos():
+            plat = detect_platform_info()
+            mac_arch = plat.get("arch", "arm64")
+            checks.append({
+                "id": "macos_runtime",
+                "status": "ok",
+                "title": f"macOS Native Runtime ({mac_arch})",
+                "detail": "Cocoa WKWebView + LWJGL -XstartOnFirstThread active.",
+            })
 
         inst = self._engine.get_active_instance()
         mods = self._engine.list_instance_mods()
@@ -1142,10 +1224,10 @@ class LauncherBridge:
         return {"overall": overall, "checks": checks}
 
     def get_shift_gui_config(self) -> dict[str, Any]:
-        return self._engine.get_shift_gui_config()
+        return {"enabled": False, "locked": True, "modules": {}, "error": "Shift GUI is disabled in Obsidian Client v2.3 FPS release."}
 
     def save_shift_gui_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        return self._engine.save_shift_gui_config(cfg)
+        return {"ok": False, "enabled": False, "locked": True, "error": "Shift GUI is disabled in Obsidian Client v2.3 FPS release."}
 
     def install_desktop_shortcut(self) -> dict[str, Any]:
         return self._engine.install_desktop_shortcut()
@@ -1215,7 +1297,7 @@ def main() -> None:
     threading.Thread(target=_prewarm_caches, daemon=True).start()
     threading.Thread(
         target=ensure_rust_core_ready,
-        kwargs={"auto_install": True, "log_cb": lambda m: bridge.get_logs() if False else print(m, flush=True)},
+        kwargs={"auto_install": False, "log_cb": lambda m: print(m, flush=True)},
         daemon=True,
     ).start()
     index_html = _resource_path("ui/index.html")
@@ -1247,8 +1329,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "--shift-overlay":
-        from launcher.shift_overlay import run_overlay
-        _pid = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else 0
-        sys.exit(run_overlay(sys.argv[2], _pid))
     main()

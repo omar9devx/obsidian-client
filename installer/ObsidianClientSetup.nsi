@@ -1,8 +1,8 @@
-; Obsidian Client v2.2 — Windows NSIS System Installer
+; Obsidian Client v2.3 — Windows NSIS System Installer
 !include "MUI2.nsh"
 
 !define APP_NAME "Obsidian Client"
-!define APP_VERSION "2.2.0"
+!define APP_VERSION "2.3.0"
 !define APP_PUBLISHER "Obsidian Client"
 !define APP_EXE "ObsidianClient.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ObsidianClient"
@@ -11,8 +11,18 @@ Name "${APP_NAME} ${APP_VERSION}"
 OutFile "..\dist\ObsidianClient-Setup-${APP_VERSION}.exe"
 InstallDir "$LOCALAPPDATA\Programs\ObsidianClient"
 InstallDirRegKey HKCU "Software\ObsidianClient" "InstallDir"
+Unicode True
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+SetCompressor lzma
+
+VIProductVersion "2.3.0.0"
+VIAddVersionKey "ProductName" "${APP_NAME}"
+VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
+VIAddVersionKey "FileDescription" "Obsidian Client Installer"
+VIAddVersionKey "FileVersion" "2.3.0.0"
+VIAddVersionKey "ProductVersion" "${APP_VERSION}"
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Obsidian Client (MIT License)"
+VIAddVersionKey "OriginalFilename" "ObsidianClient-Setup-2.3.0.exe"
 
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
@@ -41,6 +51,8 @@ Section "Obsidian Client" SecMain
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME} (${APP_VERSION})"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${APP_PUBLISHER}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE},0"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "https://github.com/omar9devx/obsidian-client"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1

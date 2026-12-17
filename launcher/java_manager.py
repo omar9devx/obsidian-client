@@ -22,7 +22,7 @@ from typing import Any, Callable
 from .apis import HTTP_SESSION, fetch_adoptium_available_releases, fetch_adoptium_binary_info
 from .config import JAVA_DIR, ConfigStore
 from .platform_utils import get_adoptium_os_arch, is_linux, is_macos, is_windows
-from .rust_bridge import rust_safe_extract_zip
+from .rust_bridge import rust_check_java_installs, rust_safe_extract_zip
 
 ProgressCallback = Callable[[str, int, int], None]
 
@@ -117,6 +117,22 @@ class JavaManager:
         candidates: list[Path] = []
         exe_name = "java.exe" if is_windows() else "java"
 
+        # 0. Fast native Rust Java directory pre-scan when obsidian-core is available
+        rust_scan_dirs: list[Path] = []
+        if JAVA_DIR.exists():
+            rust_scan_dirs.append(JAVA_DIR)
+        if is_linux():
+            for r in (Path("/usr/lib/jvm"), Path("/usr/lib64/jvm"), Path.home() / ".jdks"):
+                if r.exists():
+                    rust_scan_dirs.append(r)
+        if rust_scan_dirs:
+            rust_javas = rust_check_java_installs(rust_scan_dirs)
+            if isinstance(rust_javas, dict):
+                for item in rust_javas.get("installs") or []:
+                    jp = item.get("path") if isinstance(item, dict) else None
+                    if jp:
+                        candidates.append(Path(jp))
+
         # 1. Client-managed Java runtimes
         if JAVA_DIR.exists():
             for exe in JAVA_DIR.glob(f"**/bin/{exe_name}"):
@@ -160,7 +176,12 @@ class JavaManager:
             mac_roots = (
                 Path("/Library/Java/JavaVirtualMachines"),
                 Path.home() / "Library" / "Java" / "JavaVirtualMachines",
+                Path("/opt/homebrew/opt"),
+                Path("/opt/homebrew/Cellar"),
+                Path("/usr/local/opt"),
                 Path.home() / ".sdkman" / "candidates" / "java",
+                Path.home() / ".asdf" / "installs" / "java",
+                Path.home() / ".local" / "share" / "mise" / "installs" / "java",
             )
             for root in mac_roots:
                 if root.exists():

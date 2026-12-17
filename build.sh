@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Obsidian Client v2.2 — All-in-One Fast Setup, Compile, Test & Package Script
+# Obsidian Client v2.3 — All-in-One Fast Setup, Compile, Test & Package Script
 # 1. Installs system dependencies (Fedora/Debian/Ubuntu/Arch/openSUSE)
 # 2. Installs & configures Rust + Cargo (+ Windows GNU target)
 # 3. Sets up cached Python .venv + requirements + PyInstaller
@@ -59,15 +59,19 @@ install_system_deps() {
   fi
 
   if command -v dnf >/dev/null 2>&1; then
-    log "Installing system dependencies via dnf (Fedora/RHEL)..."
-    local EXTRA_PKGS=()
+    local DNF_PKGS=(
+      curl gcc gcc-c++ make pkg-config python3 python3-pip python3-devel
+      python3-gobject python3-pillow libjpeg-turbo-devel zlib-devel gtk3 webkit2gtk4.1 nodejs file fuse fuse-libs
+    )
     if [ "$BUILD_EXE" -eq 1 ]; then
-      EXTRA_PKGS+=(mingw64-gcc mingw32-nsis wine rust-std-static-x86_64-pc-windows-gnu)
+      DNF_PKGS+=(mingw64-gcc mingw32-nsis wine rust-std-static-x86_64-pc-windows-gnu)
     fi
-    $SUDO dnf install -y \
-      curl gcc gcc-c++ make pkg-config python3 python3-pip python3-devel \
-      python3-gobject gtk3 webkit2gtk4.1 nodejs file fuse fuse-libs \
-      "${EXTRA_PKGS[@]}" || true
+    if rpm -q "${DNF_PKGS[@]}" >/dev/null 2>&1; then
+      ok "System dependencies already installed (skipping dnf)."
+    else
+      log "Installing system dependencies via dnf (Fedora/RHEL)..."
+      $SUDO dnf install -y "${DNF_PKGS[@]}" || true
+    fi
   elif command -v apt-get >/dev/null 2>&1; then
     log "Installing system dependencies via apt-get (Debian/Ubuntu)..."
     local EXTRA_PKGS=()
@@ -77,7 +81,7 @@ install_system_deps() {
     $SUDO apt-get update -y
     $SUDO apt-get install -y \
       curl build-essential pkg-config python3 python3-venv python3-pip python3-dev \
-      python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 nodejs file libfuse2 \
+      python3-gi python3-pil libjpeg-dev zlib1g-dev gir1.2-gtk-3.0 gir1.2-webkit2-4.1 nodejs file libfuse2 \
       "${EXTRA_PKGS[@]}" || true
   elif command -v pacman >/dev/null 2>&1; then
     log "Installing system dependencies via pacman (Arch)..."
@@ -86,7 +90,7 @@ install_system_deps() {
       EXTRA_PKGS+=(mingw-w64-gcc nsis wine)
     fi
     $SUDO pacman -Sy --noconfirm --needed \
-      curl base-devel pkgconf python python-pip python-gobject gtk3 webkit2gtk-4.1 \
+      curl base-devel pkgconf python python-pip python-gobject python-pillow libjpeg-turbo zlib gtk3 webkit2gtk-4.1 \
       nodejs file fuse2 "${EXTRA_PKGS[@]}" || true
   elif command -v zypper >/dev/null 2>&1; then
     log "Installing system dependencies via zypper (openSUSE)..."
@@ -95,7 +99,7 @@ install_system_deps() {
       EXTRA_PKGS+=(mingw64-cross-gcc nsis wine)
     fi
     $SUDO zypper --non-interactive install \
-      curl gcc gcc-c++ make pkg-config python3 python3-pip python3-gobject \
+      curl gcc gcc-c++ make pkg-config python3 python3-pip python3-gobject python3-Pillow libjpeg8-devel zlib-devel \
       gtk3 webkit2gtk3 nodejs file libfuse2 "${EXTRA_PKGS[@]}" || true
   else
     warn "No supported Linux package manager detected; assuming dependencies are installed."
@@ -263,7 +267,7 @@ package_exe() {
         wine python -m pip install --disable-pip-version-check --no-warn-script-location --prefer-binary -r requirements.txt pyinstaller
         printf '%s' "$REQ_HASH" > "$WIN_STAMP"
       fi
-      PYI_FLAGS=("--noconfirm")
+      PYI_FLAGS=("--noconfirm" "--workpath" "build/pyi_win")
       [ "$CLEAN_BUILD" -eq 1 ] && PYI_FLAGS+=("--clean")
       log "Building Windows executable via Wine + PyInstaller ($(wine python --version | tr -d '\r'))..."
       wine python -m PyInstaller "${PYI_FLAGS[@]}" ObsidianClient.spec

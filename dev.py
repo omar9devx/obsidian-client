@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Obsidian Client v2.2 — Unified Developer CLI.
+"""Obsidian Client v2.3 — Unified Developer CLI.
 
 Usage:
   python3 dev.py test        Run all Python tests, JS checks, CSS brace check & shell lint
@@ -75,7 +75,7 @@ def cmd_test(_args: argparse.Namespace) -> int:
 def cmd_doctor(_args: argparse.Namespace) -> int:
     """Verify dev toolchain, JS<->Python API bridge parity, and i18n EN/AR parity."""
     ok = True
-    print("=== Obsidian Client v2.2 — Developer Doctor ===")
+    print("=== Obsidian Client v2.3 — Developer Doctor ===")
     for tool in ("python3", "node", "java", "cargo"):
         found = shutil.which(tool)
         status = found if found else "NOT FOUND"
@@ -119,8 +119,8 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     if missing_html_i18n:
         print(f"    Missing HTML i18n: {missing_html_i18n[:10]}")
         ok = False
-    shift_locked = 'data-tab="shiftgui"' in html and 'hidden aria-hidden="true"' in html
-    print(f"  Shift Lock : {'OK (hidden)' if shift_locked else 'WARNING (exposed!)'}")
+    shift_locked = 'data-tab="shiftgui"' not in html
+    print(f"  Shift Lock : {'OK (removed)' if shift_locked else 'WARNING (exposed!)'}")
     if not shift_locked:
         ok = False
 
@@ -166,7 +166,7 @@ def cmd_clean(_args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Obsidian Client v2.2 Developer CLI")
+    parser = argparse.ArgumentParser(description="Obsidian Client v2.3 Developer CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("test", help="Run all tests and lint checks")
