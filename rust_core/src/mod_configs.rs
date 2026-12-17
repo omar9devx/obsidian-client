@@ -152,6 +152,8 @@ pub fn cmd_tune_mod_configs(args: &[String]) {
             "advCulling": if is_low_hw { 2 } else { 1 },
             "entityCulling": true,
             "guiOptimizations": true,
+            "vsync": false,
+            "fpsLimit": 260,
             "windowMode": 0
         })).unwrap_or_default(),
     );
@@ -193,7 +195,7 @@ pub fn cmd_tune_mod_configs(args: &[String]) {
 
     write_if_needed(
         "badoptimizations.txt",
-        "config_version=4\nenable_lightmap_caching=true\nlightmap_time_change_needed_for_update=80\nenable_skycolor_caching=true\nenable_remove_redundant_fov_calculations=true\nenable_debug_renderer_disable_if_not_needed=true\nenable_toast_optimizations=true\nenable_sky_angle_caching_in_worldrenderer=true\nenable_block_entity_renderer_caching=true\nenable_entity_renderer_caching=true\nenable_particle_manager_optimization=true\n".to_string(),
+        "# BadOptimizations configuration\nenable_lightmap_caching: true\nlightmap_time_change_needed_for_update: 80\nenable_sky_color_caching: true\nskycolor_time_change_needed_for_update: 3\nenable_debug_renderer_disable_if_not_needed: true\nenable_particle_manager_optimization: true\nenable_toast_optimizations: true\nenable_sky_angle_caching_in_worldrenderer: true\nenable_entity_renderer_caching: true\nenable_block_entity_renderer_caching: true\nenable_entity_flag_caching: true\nenable_remove_redundant_fov_calculations: true\nenable_remove_tutorial_if_not_demo: true\nshow_f3_text: true\nignore_mod_incompatibilities: false\nlog_config: true\nconfig_version: 4\n".to_string(),
     );
 
     write_if_needed(

@@ -310,7 +310,7 @@ def compute_tier_profile(
             "simulation_distance": 4,
             "entity_distance": "0.35",
             "chunk_threads": 1,
-            "process_priority": "high",
+            "process_priority": "normal",
             "linux_gamemode": True,
             "linux_discrete_gpu": True,
         }
@@ -335,7 +335,7 @@ def compute_tier_profile(
             "simulation_distance": 5,
             "entity_distance": "0.45",
             "chunk_threads": min(2, max(1, cores // 2)),
-            "process_priority": "high",
+            "process_priority": "normal",
             "linux_gamemode": True,
             "linux_discrete_gpu": True,
         }
@@ -360,7 +360,7 @@ def compute_tier_profile(
             "simulation_distance": 6,
             "entity_distance": "0.60",
             "chunk_threads": 2,
-            "process_priority": "high",
+            "process_priority": "normal",
             "linux_gamemode": True,
             "linux_discrete_gpu": True,
         }
@@ -383,7 +383,7 @@ def compute_tier_profile(
             "simulation_distance": 6,
             "entity_distance": "0.70",
             "chunk_threads": max(2, min(4, cores // 2)),
-            "process_priority": "high",
+            "process_priority": "normal",
             "linux_gamemode": True,
             "linux_discrete_gpu": True,
         }
@@ -407,7 +407,7 @@ def compute_tier_profile(
             "simulation_distance": 8,
             "entity_distance": "0.80",
             "chunk_threads": max(3, min(6, cores // 2)),
-            "process_priority": "high",
+            "process_priority": "normal",
             "linux_gamemode": True,
             "linux_discrete_gpu": True,
         }
@@ -431,7 +431,7 @@ def compute_tier_profile(
             "simulation_distance": 10,
             "entity_distance": "1.00",
             "chunk_threads": min(8, max(4, cores // 2)),
-            "process_priority": "high",
+            "process_priority": "normal",
             "linux_gamemode": True,
             "linux_discrete_gpu": True,
         }
@@ -456,7 +456,7 @@ def compute_tier_profile(
         "simulation_distance": 8,
         "entity_distance": "0.90",
         "chunk_threads": min(6, max(4, cores // 2)),
-        "process_priority": "high",
+        "process_priority": "normal",
         "linux_gamemode": True,
         "linux_discrete_gpu": True,
     }

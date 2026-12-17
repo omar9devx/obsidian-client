@@ -16,7 +16,7 @@
         <img src="icons/obsidian-logo.png" alt="Obsidian Client" />
       </div>
       <div class="splash-title">OBSIDIAN CLIENT</div>
-      <div class="splash-sub">OBSIDIAN CLIENT • v2.3</div>
+      <div class="splash-sub">OBSIDIAN CLIENT • v2.4</div>
       <div class="splash-bar"><div class="splash-bar-fill"></div></div>
     </div>
   </div>
@@ -31,16 +31,16 @@
     <!-- SLEEK FLOATING ICON-FIRST DOCK (Lunar / Silent Gaming Client Style) -->
     <aside class="obsidian-rail collapsed" id="obsidian-rail">
       <div class="rail-header">
-        <button class="rail-brand" onclick="switchTab('play')" title="Obsidian Client v2.3">
+        <button class="rail-brand" onclick="switchTab('play')" title="Obsidian Client v2.4">
           <div class="brand-emblem">
             <img src="icons/obsidian.svg" alt="Obsidian Client" />
           </div>
           <div class="brand-copy">
             <div class="brand-title-row">
               <span class="brand-title" data-i18n="app_name">Obsidian Client</span>
-              <span class="version-chip">v2.3</span>
+              <span class="version-chip">v2.4</span>
             </div>
-            <div class="brand-sub">v2.3</div>
+            <div class="brand-sub">v2.4</div>
           </div>
         </button>
       </div>
@@ -145,6 +145,7 @@
             <span>⌘</span>
             <kbd>Ctrl+K</kbd>
           </button>
+          <button class="ultra-perf-topbar-btn" id="btn-ultra-perf" title="ULTRA-PERF Mode">⚡ <span data-i18n="ultra_perf_btn">ULTRA-PERF</span></button>
           <button class="header-icon-pill" id="btn-quick-lang" title="Switch Language (EN / AR)">EN</button>
           <button class="header-icon-pill" id="btn-quick-theme" title="Toggle Dark / Light Theme">☀</button>
           <button class="player-badge" id="topbar-account-chip" onclick="switchTab('accounts')">
@@ -242,7 +243,7 @@
                       <!-- Left Guardian Penguin (Obsidian Crown) -->
                       <div class="penguin-actor penguin-left" aria-label="Obsidian Guardian Penguin" title="Obsidian Guardian">
                         <svg viewBox="0 0 64 68" class="penguin-svg" xmlns="http://www.w3.org/2000/svg">
-                          <polygon points="21,12 25,4 32,9 39,4 43,12" fill="#9161FF" stroke="#D8C4FF" stroke-width="1.5" stroke-linejoin="round"/>
+                          <polygon points="21,12 25,4 32,9 39,4 43,12" fill="#C8F560" stroke="#ECFFC0" stroke-width="1.5" stroke-linejoin="round"/>
                           <circle cx="32" cy="8" r="1.8" fill="#38BDF8"/>
                           <ellipse cx="32" cy="64" rx="18" ry="3.5" fill="rgba(0,0,0,0.45)"/>
                           <ellipse cx="23" cy="61" rx="6" ry="3" fill="#F59E0B"/>
@@ -251,8 +252,8 @@
                           <ellipse cx="32" cy="43" rx="12.5" ry="16" fill="#F5F3FA"/>
                           <g class="penguin-flipper-l"><path d="M14,32 C7,36 6,46 13,50 C16,47 17,39 16,33 Z" fill="#1D2233"/></g>
                           <g class="penguin-flipper-r"><path d="M50,32 C57,36 58,46 51,50 C48,47 47,39 48,33 Z" fill="#1D2233"/></g>
-                          <path d="M17,29 Q32,35 47,29 L46,34 Q32,39 18,34 Z" fill="#9161FF"/>
-                          <path d="M38,33 L42,43 L36,42 L34,34 Z" fill="#7045DB"/>
+                          <path d="M17,29 Q32,35 47,29 L46,34 Q32,39 18,34 Z" fill="#C8F560"/>
+                          <path d="M38,33 L42,43 L36,42 L34,34 Z" fill="#99C832"/>
                           <g class="penguin-eyes">
                             <circle cx="25" cy="22" r="3" fill="#FFFFFF"/>
                             <circle cx="25.8" cy="22" r="1.6" fill="#08090D"/>
@@ -261,8 +262,8 @@
                             <circle cx="38.2" cy="22" r="1.6" fill="#08090D"/>
                             <circle cx="38.8" cy="21.3" r="0.6" fill="#FFFFFF"/>
                           </g>
-                          <ellipse cx="20.5" cy="26" rx="2.4" ry="1.4" fill="#F472B6" opacity="0.6"/>
-                          <ellipse cx="43.5" cy="26" rx="2.4" ry="1.4" fill="#F472B6" opacity="0.6"/>
+                          <ellipse cx="20.5" cy="26" rx="2.4" ry="1.4" fill="#38BDF8" opacity="0.6"/>
+                          <ellipse cx="43.5" cy="26" rx="2.4" ry="1.4" fill="#38BDF8" opacity="0.6"/>
                           <polygon points="28,25 36,25 32,30" fill="#FB923C"/>
                         </svg>
                       </div>
@@ -306,7 +307,7 @@
                           <g class="penguin-flipper-l"><path d="M14,32 C7,35 6,45 13,49 C16,46 17,39 16,33 Z" fill="#1D2233"/></g>
                           <g class="penguin-flipper-r"><path d="M50,32 C58,28 59,39 52,45 C49,43 47,38 48,33 Z" fill="#1D2233"/></g>
                           <path d="M17,29 Q32,35 47,29 L46,34 Q32,39 18,34 Z" fill="#06B6D4"/>
-                          <polygon points="33,39 28,46 32,46 31,52 36,44 32,44" fill="#9161FF"/>
+                          <polygon points="33,39 28,46 32,46 31,52 36,44 32,44" fill="#C8F560"/>
                           <g class="penguin-eyes">
                             <circle cx="25" cy="22" r="3" fill="#FFFFFF"/>
                             <circle cx="25.6" cy="22" r="1.6" fill="#08090D"/>
@@ -448,9 +449,11 @@
                   <div class="field">
                     <label data-i18n="quick_preset_label">Performance Mode</label>
                     <select id="play-preset-select" class="select-sm">
-                      <option value="obsidian_ultra">Obsidian Ultra (Smooth FPS)</option>
+                      <option value="obsidian_cloor">Obsidian Cloor (Universal All-PC Powerhouse)</option>
+                    <option value="obsidian_ultra">Obsidian Ultra (Smooth FPS)</option>
+                    <option value="obsidian_lokey">Obsidian Lokey (Low-End ZGC Rival)</option>
                       <option value="zgc">ZGC Zero-Stutter (Java 21+)</option>
-                      <option value="extreme_fps">Extreme FPS (Low-End PC)</option>
+                      <option value="obsidian_mini">Obsidian Mini (Ultra-Lean Low-End PC)</option>
                       <option value="hyperdrive">Hyperdrive (Max Throughput)</option>
                       <option value="balanced">Balanced</option>
                       <option value="low_ram">Low RAM (2-4 GB PC)</option>
@@ -1233,11 +1236,13 @@
                 <label data-i18n="opt_preset_label">Performance &amp; JVM Optimization Preset</label>
                 <select id="opt-jvm-preset">
                   <option value="hyperdrive">⚡ Obsidian Turbo (Max FPS &amp; Smooth Frame Pacing)</option>
+                    <option value="obsidian_cloor">Obsidian Cloor (Universal Powerhouse — All Hardware Tiers)</option>
                     <option value="obsidian_ultra">Obsidian Ultra (Recommended — Balanced High FPS)</option>
+                    <option value="obsidian_lokey">Obsidian Lokey (ZGC Rival for Low-End / 4–8GB PCs)</option>
                   <option value="aikar">Aikar's Flags (Balanced / Heavy Modpacks)</option>
                   <option value="zgc">Generational ZGC (Sub-ms Pauses, Java 21+)</option>
                   <option value="fps">Competitive PvP FPS (Lightweight G1GC)</option>
-                  <option value="extreme_fps">Extreme FPS (Low-End / Potato PC)</option>
+                  <option value="obsidian_mini">Obsidian Mini (Ultra-Lean Low-End / 4–6GB PC)</option>
                   <option value="custom">Custom JVM Arguments</option>
                 </select>
               </div>
@@ -1436,7 +1441,7 @@
           <div class="card">
             <div class="panel-header compact">
               <div>
-                <h3>Obsidian Client <span class="version-chip">v2.3.0</span></h3>
+                <h3>Obsidian Client <span class="version-chip">v2.4.0</span></h3>
                 <p class="muted" id="update-status-text">Ready to check https://github.com/omar9devx/obsidian-client/releases</p>
               </div>
               <button class="btn-primary hidden" id="btn-apply-launcher-update" data-i18n="update_apply_btn">Update Now (Keep All Data)</button>
@@ -1739,6 +1744,50 @@
     </div>
   </div>
 
+
+  <!-- ULTRA-PERF Deep Calibration Confirmation & Progress Modal -->
+  <div class="modal-overlay hidden" id="ultra-perf-modal">
+    <div class="modal-card ultra-perf-modal-card">
+      <div class="modal-head">
+        <div>
+          <h3>⚡ <span data-i18n="ultra_perf_title">ULTRA-PERF Deep Hardware &amp; Software Calibration</span></h3>
+          <p class="muted" data-i18n="ultra_perf_subtitle">Exhaustive per-component scan &amp; zero-crash FPS optimization for your exact PC/Mac</p>
+        </div>
+        <button class="btn-icon" id="btn-close-ultra-perf" title="Close">✕</button>
+      </div>
+
+      <div class="ultra-perf-warning-box" id="ultra-perf-warning-box">
+        <span class="ultra-perf-warn-icon">⏱️</span>
+        <span data-i18n="ultra_perf_time_warn">Heads up: Full deep calibration may take 10+ minutes depending on your hardware and internet speed. Please keep Obsidian Client open until finished.</span>
+      </div>
+
+      <ul class="ultra-perf-steps" id="ultra-perf-steps">
+        <li data-i18n="ultra_perf_step_1">Deep hardware scan: CPU cores &amp; benchmark, GPU model/driver, RAM headroom &amp; SSD/HDD speed</li>
+        <li data-i18n="ultra_perf_step_2">Software, Java runtime &amp; mod conflict audit (quarantines known crash &amp; FPS-cap mods)</li>
+        <li data-i18n="ultra_perf_step_3">Deterministic multi-factor solver for optimal JVM GC, RAM, Sodium &amp; options.txt settings</li>
+        <li data-i18n="ultra_perf_step_4">Installs &amp; verifies conflict-free FPS mods tailored strictly to your OS and GPU</li>
+      </ul>
+
+      <div class="ultra-perf-progress-wrap hidden" id="ultra-perf-progress-wrap">
+        <div class="progress-head">
+          <span id="ultra-perf-stage">Initializing...</span>
+          <span id="ultra-perf-percent">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="ultra-perf-fill" style="width: 0%"></div>
+        </div>
+        <p class="muted" id="ultra-perf-detail" style="margin-top:6px;font-size:12px;"></p>
+      </div>
+
+      <div class="ultra-perf-report-grid hidden" id="ultra-perf-report-grid"></div>
+
+      <div class="card-actions" style="justify-content:flex-end;gap:10px;margin-top:16px" id="ultra-perf-actions">
+        <button class="btn-secondary btn-sm" id="btn-ultra-perf-cancel" data-i18n="ultra_perf_cancel">Cancel</button>
+        <button class="btn-secondary btn-sm hidden" id="btn-ultra-perf-disable" data-i18n="ultra_perf_disable">Disable ULTRA-PERF</button>
+        <button class="btn-primary-sm" id="btn-ultra-perf-confirm" data-i18n="ultra_perf_confirm">Start ULTRA-PERF (+10 min)</button>
+      </div>
+    </div>
+  </div>
 
   <div id="obsidian-rail-tooltip" class="obsidian-floating-tooltip" role="tooltip" aria-hidden="true"></div>
 </body>

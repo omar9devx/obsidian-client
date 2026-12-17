@@ -1,6 +1,6 @@
-# In-Frame GUI (Disabled / Dormant in v2.3 FPS Release)
+# In-Frame GUI (Disabled / Dormant in v2.4 FPS Release)
 
-Per `AGENTS.md` and `RELEASE_FPS.md`, the experimental in-frame Shift GUI and its internal Java agent are **disabled and locked** in Obsidian Client v2.3:
+Per `AGENTS.md` and `RELEASE_FPS.md`, the experimental in-frame Shift GUI and its internal Java agent are **disabled and locked** in Obsidian Client v2.4:
 
 - `launcher/engine.py` forces `native_gui = False` on launch and never attaches the Java agent.
 - `app.py` locks Shift GUI bridge calls and does not expose `--shift-overlay`.

@@ -11,7 +11,7 @@ class TestLatencyAndFpsImprovements(unittest.TestCase):
         args = fps_optimizer.build_optimized_jvm_args("obsidian_ultra", 21, 1024, 4096)
         self.assertIn("-Dio.netty.allocator.type=pooled", args)
         self.assertIn("-Dio.netty.noPreferDirect=false", args)
-        self.assertIn("-XX:+UseThreadPriorities", args)
+        self.assertNotIn("-XX:+UseThreadPriorities", args)
         self.assertIn("-XX:MaxGCPauseMillis=10", args)
 
     def test_linux_env_lowers_audio_and_input_latency(self):
@@ -25,14 +25,14 @@ class TestLatencyAndFpsImprovements(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             fps_optimizer.tune_performance_mod_configs(Path(td), overwrite=True)
             sodium = json.loads((Path(td) / "config" / "sodium-options.json").read_text(encoding="utf-8"))
-            self.assertIn(sodium["advanced"]["cpu_render_ahead_limit"], (1, 2))
+            self.assertIn(sodium["advanced"]["cpu_render_ahead_limit"], (2, 3))
 
 
     def test_code_cache_jit_and_opengl_guards(self):
         args_4g = fps_optimizer.build_optimized_jvm_args("obsidian_ultra", 21, 1024, 4096)
         self.assertIn("-XX:ReservedCodeCacheSize=512M", args_4g)
         self.assertIn("-XX:+UseCodeCacheFlushing", args_4g)
-        self.assertIn("-XX:CompileThreshold=1500", args_4g)
+        self.assertNotIn("-XX:+UseAESIntrinsics", args_4g)
         self.assertIn("-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=false", args_4g)
 
         args_8g = fps_optimizer.build_optimized_jvm_args("obsidian_ultra", 21, 2048, 8192)

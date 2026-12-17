@@ -255,6 +255,22 @@ class LauncherBridge:
             return {"ok": False, "error": str(exc)}
 
     def _emit_event(self, event_name: str, payload: dict[str, Any]) -> None:
+        if event_name == "game_server_changed" and hasattr(self, "_discord_rpc"):
+            try:
+                inst = self._engine.get_active_instance()
+                acc = self._auth.get_active_account() or {}
+                mods_n = len([m for m in self._engine.list_instance_mods() if m.get("enabled")])
+                self._discord_rpc.update_async(
+                    phase="playing",
+                    mc_version=str(inst.get("mc_version") or self._config.get("last_version", "")),
+                    loader=str(inst.get("loader") or self._config.get("last_loader", "fabric")),
+                    server=str(payload.get("server") or ""),
+                    username=str(acc.get("username") or ""),
+                    mod_count=mods_n,
+                    profile_name=str(inst.get("name") or ""),
+                )
+            except Exception:
+                pass
         if event_name == "log":
             ts = time.strftime("%H:%M:%S")
             entry = {
@@ -353,6 +369,40 @@ class LauncherBridge:
         except Exception as exc:
             return {"ok": False, "applied": False, "error": str(exc)}
 
+    # --- ULTRA-PERF Deep Hardware & Software Calibration ---
+    def get_ultra_perf_status(self) -> dict[str, Any]:
+        return {
+            "enabled": bool(self._config.get("optimization.ultra_perf_enabled", False)),
+            "running": bool(getattr(self, "_ultra_perf_running", False)),
+            "report": self._config.get("optimization.ultra_perf_report") or {},
+        }
+
+    def start_ultra_perf_calibration(self) -> dict[str, Any]:
+        if getattr(self, "_ultra_perf_running", False):
+            return {"ok": False, "running": True, "error": "ULTRA-PERF calibration is already running."}
+        self._ultra_perf_running = True
+
+        def _worker() -> None:
+            try:
+                from launcher.ultra_perf import run_ultra_perf_calibration
+
+                def _cb(stage: str, pct: int, detail: str = "") -> None:
+                    self._emit_event("ultra_perf_progress", {"stage": stage, "percent": pct, "detail": detail})
+
+                report = run_ultra_perf_calibration(self._engine, progress_cb=_cb, install_mods=True)
+                self._emit_event("ultra_perf_done", {"ok": True, "report": report})
+            except Exception as exc:
+                self._emit_event("ultra_perf_done", {"ok": False, "error": str(exc)})
+            finally:
+                self._ultra_perf_running = False
+
+        threading.Thread(target=_worker, name="obsidian-ultra-perf", daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def disable_ultra_perf(self) -> dict[str, Any]:
+        self._config.set("optimization.ultra_perf_enabled", False)
+        return {"ok": True, "enabled": False}
+
     def open_youtube(self) -> dict[str, Any]:
         url = "https://www.youtube.com/channel/UCM0wzyjbR_Nl8CRGimtFFjQ"
         webbrowser.open(url)
@@ -424,7 +474,7 @@ class LauncherBridge:
         def run() -> None:
             try:
                 res = self._engine.install_fps_boost_suite(mc_version=mc_version, loader=loader)
-                self._emit_event("fps_suite_installed", {"ok": True, **res})
+                self._emit_event("fps_suite_installed", {"ok": bool(res.get("ok", True)), **res})
             except Exception as exc:
                 self._emit_event("log", {"message": f"FPS Boost Suite failed: {exc}", "level": "error"})
                 self._emit_event("fps_suite_installed", {"ok": False, "error": str(exc)})
@@ -989,9 +1039,10 @@ class LauncherBridge:
         """Compute and apply optimal Minecraft RAM allocation based on host memory."""
         stats = self.get_system_stats()
         total_mb = int(stats.get("total_ram_mb") or DEFAULT_SYSTEM_RAM_MB)
-        # Sweet spot: ~45% of system RAM, rounded to 512 MB, capped at 8192 MB to prevent GC pauses
-        raw_rec = int((total_mb * 0.45) // 512) * 512
-        rec_mb = max(2048, min(8192, raw_rec))
+        # Sweet spot: ~45% of system RAM, rounded to 512 MB and safely clamped to host memory
+        from launcher.hardware_tuner import clamp_safe_ram_mb
+        raw_rec = max(1024, int((total_mb * 0.45) // 512) * 512)
+        rec_mb = clamp_safe_ram_mb(min(8192, raw_rec), total_ram_mb=total_mb)
         min_mb = min(rec_mb, 2048 if rec_mb >= 4096 else 1024)
         updated = self._config.update({"java": {"ram_mb": rec_mb, "min_ram_mb": min_mb}})
         return {"recommended_mb": rec_mb, "min_mb": min_mb, "config": updated}
@@ -1005,7 +1056,7 @@ class LauncherBridge:
             {
                 "optimization": {
                     "jvm_preset": preset,
-                    "process_priority": "high",
+                    "process_priority": "normal",
                     "parallel_downloads": 16,
                     "auto_tune_options": False,
                 }
@@ -1029,6 +1080,15 @@ class LauncherBridge:
         return {**cache_res, **stats}
 
     def get_system_stats(self) -> dict[str, Any]:
+        now = time.monotonic()
+        cached = getattr(self, "_sys_stats_cache", None)
+        if cached is not None and (now - cached[0]) < 2.5:
+            return dict(cached[1])
+        res = self._compute_system_stats()
+        self._sys_stats_cache = (now, res)
+        return dict(res)
+
+    def _compute_system_stats(self) -> dict[str, Any]:
         if psutil is not None:
             mem = psutil.virtual_memory()
             return {
@@ -1176,12 +1236,40 @@ class LauncherBridge:
         })
 
         preset = str(self._config.get("optimization.jvm_preset", "obsidian_ultra"))
-        checks.append({
-            "id": "jvm",
-            "status": "ok",
-            "title": f"JVM Boost Engine: {preset.upper()}",
-            "detail": "LWJGL NoChecks + Zero-Stutter GC active.",
-        })
+        from launcher.fps_optimizer import build_optimized_jvm_args, probe_java_runtime, validate_and_filter_jvm_flags
+        from launcher.ultra_perf import _resolve_java_binary_for_probe, detect_and_clean_duplicate_mod_jars
+        _inst_pre = self._engine.get_active_instance()
+        _mc_ver = str(_inst_pre.get("mc_version") or self._config.get("last_version") or "1.21.4")
+        _java_bin = _resolve_java_binary_for_probe(self._engine, _mc_ver)
+        _jp = probe_java_runtime(_java_bin)
+        if _jp.get("available"):
+            _j_maj = int(_jp.get("actual_major") or 21)
+            _cand_flags = build_optimized_jvm_args(preset, _j_maj, min(1024, ram_mb), ram_mb, mc_version=_mc_ver)
+            _jval = validate_and_filter_jvm_flags(_jp["path"], _cand_flags)
+            _rej_cnt = len(_jval.get("rejected_flags") or [])
+            checks.append({
+                "id": "jvm",
+                "status": "ok" if (_jval.get("ok") and _rej_cnt == 0) else "warn",
+                "title": f"Java {_jp.get('version_string') or _j_maj} ({_jp.get('vm_name', 'JDK')})",
+                "detail": f"Preset {preset.upper()} • {len(_jval.get('valid_flags') or [])} flags verified" + (f" ({_rej_cnt} auto-filtered)" if _rej_cnt else " ✓"),
+            })
+        else:
+            checks.append({
+                "id": "jvm",
+                "status": "ok",
+                "title": f"JVM Boost Engine: {preset.upper()}",
+                "detail": "Managed Adoptium JDK will be auto-provisioned on launch.",
+            })
+
+        _mods_dir = Path(_inst_pre.get("game_dir") or self._engine._active_game_dir()) / "mods"
+        _dupes = detect_and_clean_duplicate_mod_jars(_mods_dir, apply_cleanup=False)
+        if _dupes:
+            checks.append({
+                "id": "duplicate_mods",
+                "status": "warn",
+                "title": f"{len(_dupes)} Duplicate Mod JAR(s) Found",
+                "detail": f"May cause Fabric/Forge crash: {', '.join(_dupes[:3])}. Run ULTRA-PERF to auto-clean.",
+            })
 
         if is_linux():
             nv_major = _detect_nvidia_driver_major()
@@ -1224,10 +1312,10 @@ class LauncherBridge:
         return {"overall": overall, "checks": checks}
 
     def get_shift_gui_config(self) -> dict[str, Any]:
-        return {"enabled": False, "locked": True, "modules": {}, "error": "Shift GUI is disabled in Obsidian Client v2.3 FPS release."}
+        return {"enabled": False, "locked": True, "modules": {}, "error": "Shift GUI is disabled in Obsidian Client v2.4 FPS release."}
 
     def save_shift_gui_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        return {"ok": False, "enabled": False, "locked": True, "error": "Shift GUI is disabled in Obsidian Client v2.3 FPS release."}
+        return {"ok": False, "enabled": False, "locked": True, "error": "Shift GUI is disabled in Obsidian Client v2.4 FPS release."}
 
     def install_desktop_shortcut(self) -> dict[str, Any]:
         return self._engine.install_desktop_shortcut()

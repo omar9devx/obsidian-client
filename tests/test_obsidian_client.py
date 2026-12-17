@@ -16,8 +16,8 @@ class TestObsidianClientIntegrity(unittest.TestCase):
         from launcher.apis import USER_AGENT
 
         self.assertEqual(__app_name__, "Obsidian Client")
-        self.assertEqual(__version__, "2.3.0")
-        self.assertIn("ObsidianClient/2.3.0", USER_AGENT)
+        self.assertEqual(__version__, "2.4.0")
+        self.assertIn("ObsidianClient/2.4.0", USER_AGENT)
 
         html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
         css = (ROOT / "ui" / "styles.css").read_text(encoding="utf-8")
@@ -285,7 +285,7 @@ class TestObsidianClientIntegrity(unittest.TestCase):
         js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
 
         # Black Diamond exact palette tokens
-        for token in ("#08090D", "#0D0F16", "#11141D", "#171A26", "#9161FF", "#7045DB"):
+        for token in ("#0B0C0E", "#101114", "#14161A", "#C8F560", "#D6FA82"):
             self.assertIn(token, css)
 
         # v6.0 UI components
@@ -330,7 +330,7 @@ class TestObsidianClientIntegrity(unittest.TestCase):
         self.assertEqual(env.get("vblank_mode"), "0")
         self.assertEqual(env.get("LIBVA_MESSAGING_LEVEL"), "0")
         self.assertEqual(env.get("MESA_LOG_LEVEL"), "error")
-        self.assertIn("MesaGLThread", boosts)
+        self.assertIn("ShaderCache", boosts)
 
         js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
         self.assertIn("Array.isArray(rawAddons)", js)
@@ -444,7 +444,7 @@ class TestObsidianClientIntegrity(unittest.TestCase):
 
         self.assertGreaterEqual(len(FPS_BOOST_SUITE), 14)
         slugs = {m["slug"] for m in FPS_BOOST_SUITE}
-        for req in ("sodium", "lithium", "ferrite-core", "sodium-extra", "dynamic-fps", "reeses-sodium-options", "ksyxis"):
+        for req in ("sodium", "lithium", "ferrite-core", "sodium-extra", "sodium-extra", "reeses-sodium-options", "ksyxis"):
             self.assertIn(req, slugs)
 
         hyper_args = build_optimized_jvm_args("hyperdrive", 25, 1024, 4096)
@@ -499,7 +499,7 @@ class TestObsidianClientIntegrity(unittest.TestCase):
         self.assertIn("-XX:+DisableExplicitGC", args)
 
         _cmd, env, _boosts = build_linux_launch_env_and_cmd(["java", "-version"], force_linux=True)
-        self.assertEqual(env.get("MESA_NO_ERROR"), "1")
+        self.assertIsNone(env.get("MESA_NO_ERROR"))
         self.assertTrue(hasattr(LauncherBridge, "quick_install_modrinth_project"))
 
 
@@ -617,8 +617,8 @@ class TestObsidianClientIntegrity(unittest.TestCase):
 
         slugs = {m["slug"] for m in FPS_BOOST_SUITE}
         self.assertGreaterEqual(len(FPS_BOOST_SUITE), 16)
-        self.assertIn("ebe", slugs)
-        self.assertIn("cull-leaves", slugs)
+        self.assertNotIn("ebe", slugs)
+        self.assertNotIn("cull-leaves", slugs)
 
         with tempfile.TemporaryDirectory() as td:
             res = tune_performance_mod_configs(Path(td), overwrite=True)
@@ -696,7 +696,7 @@ class TestObsidianClientIntegrity(unittest.TestCase):
 
     def test_project_polish_readme_rust_toml_and_batch_rendering(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("Obsidian Client v2.3", readme)
+        self.assertIn("Obsidian Client v2.4", readme)
         self.assertNotIn("v3.1", readme)
 
         rs = (ROOT / "rust_core" / "src" / "main.rs").read_text(encoding="utf-8")

@@ -499,7 +499,7 @@ def build_turbo_engine() -> bytes:
         a.invokevirtual("java/lang/StringBuilder", "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;")
         a.op(0x57)
 
-    sb_str('{"client":"ObsidianClient","version":"2.3.0","status":"')
+    sb_str('{"client":"ObsidianClient","version":"2.4.0","status":"')
     a.op(0x19, 8)
     a.op(0x2A)  # aload_0 (status)
     a.invokevirtual("java/lang/StringBuilder", "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;")
@@ -2093,7 +2093,7 @@ def main() -> None:
     fabric_mod_json = """{
   "schemaVersion": 1,
   "id": "obsidianclient",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "name": "ObsidianClient Core",
   "description": "Internal ObsidianClient engine v2 for 1.20+ performance, thread governing, JOML math & launcher telemetry.",
   "authors": ["ObsidianClient"],
@@ -2111,7 +2111,7 @@ def main() -> None:
   "quilt_loader": {
     "group": "com.obsidianclient",
     "id": "obsidianclient",
-    "version": "2.3.0",
+    "version": "2.4.0",
     "metadata": {"name": "ObsidianClient Core"},
     "intermediate_mappings": "net.fabricmc:intermediary",
     "entrypoints": {
@@ -2126,7 +2126,7 @@ license="All Rights Reserved"
 
 [[mods]]
 modId="obsidianclient"
-version="2.3.0"
+version="2.4.0"
 displayName="ObsidianClient Core"
 displayTest="IGNORE_ALL_VERSION"
 description="Internal ObsidianClient engine v2 for 1.20+ performance, thread governing, JOML math & launcher telemetry."
@@ -2137,12 +2137,12 @@ license="All Rights Reserved"
 
 [[mods]]
 modId="obsidianclient"
-version="2.3.0"
+version="2.4.0"
 displayName="ObsidianClient Core"
 displayTest="IGNORE_ALL_VERSION"
 description="Internal ObsidianClient engine v2 for 1.20+ performance, thread governing, JOML math & launcher telemetry."
 """
-    manifest = "Manifest-Version: 1.0\nImplementation-Title: ObsidianClient Core\nImplementation-Version: 2.3.0\nMain-Class: com.obsidianclient.core.ObsidianTurboEngine\nPremain-Class: com.obsidianclient.core.ObsidianTurboEngine\n"
+    manifest = "Manifest-Version: 1.0\nImplementation-Title: ObsidianClient Core\nImplementation-Version: 2.4.0\nMain-Class: com.obsidianclient.core.ObsidianTurboEngine\nPremain-Class: com.obsidianclient.core.ObsidianTurboEngine\n"
 
     with zipfile.ZipFile(OUT_JAR, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("META-INF/MANIFEST.MF", manifest)
@@ -2150,6 +2150,21 @@ description="Internal ObsidianClient engine v2 for 1.20+ performance, thread gov
         zf.writestr("META-INF/neoforge.mods.toml", neoforge_toml)
         zf.writestr("fabric.mod.json", fabric_mod_json)
         zf.writestr("quilt.mod.json", quilt_mod_json)
+        # Built-in un-disableable music mute (part of mod assets, cannot be disabled in Resource Packs)
+        from launcher.fps_optimizer import MINECRAFT_MUSIC_EVENTS
+        import json as _json
+        _pack_meta = {
+            "pack": {
+                "pack_format": 34,
+                "supported_formats": {"min_inclusive": 1, "max_inclusive": 999},
+                "min_format": 1,
+                "max_format": 999,
+                "description": "ObsidianClient Built-In Music Mute",
+            }
+        }
+        _sounds_map = {ev: {"replace": True, "sounds": []} for ev in MINECRAFT_MUSIC_EVENTS}
+        zf.writestr("pack.mcmeta", _json.dumps(_pack_meta, indent=2) + "\n")
+        zf.writestr("assets/minecraft/sounds.json", _json.dumps(_sounds_map, indent=2) + "\n")
         zf.writestr("com/obsidianclient/core/ObsidianTurboEngine.class", build_turbo_engine())
         zf.writestr("com/obsidianclient/core/GlfwVsyncTransformer.class", build_glfw_transformer())
         zf.writestr("com/obsidianclient/core/ObsidianShiftTransformer.class", build_shift_transformer())

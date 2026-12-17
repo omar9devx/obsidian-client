@@ -153,7 +153,7 @@ class TestCodexAuditFixes(unittest.TestCase):
         )
         self.assertTrue(
             updater._is_allowed_release_url(
-                "https://github.com/omar9devx/obsidian-client/releases/download/v2.3.1/ObsidianClient.AppImage"
+                "https://github.com/omar9devx/obsidian-client/releases/download/v2.4.1/ObsidianClient.AppImage"
             )
         )
 
@@ -206,7 +206,7 @@ class TestCodexAuditFixes(unittest.TestCase):
             gdir = Path(td)
             tune_performance_mod_configs(gdir, overwrite=True)
             dyn = json.loads((gdir / "config" / "dynamic_fps.json").read_text(encoding="utf-8"))
-            self.assertEqual(dyn["states"]["hovered"]["frame_rate_target"], 0)
+            self.assertEqual(dyn["states"]["hovered"]["frame_rate_target"], 60)
         env = {}
         configure_windows_gpu_and_fullscreen("/usr/bin/java", env)
         self.assertEqual(env.get("SHIM_MCCOMPAT"), "0x800000001")
@@ -224,11 +224,11 @@ class TestCodexAuditFixes(unittest.TestCase):
             self.assertIn("-Xdock:name=Obsidian Client", flags)
         assets = [
             {"name": "ObsidianClient-x86_64.AppImage"},
-            {"name": "ObsidianClient-2.3.0-macOS-arm64.dmg"},
-            {"name": "ObsidianClient-2.3.0-macOS-x86_64.dmg"},
+            {"name": "ObsidianClient-2.4.0-macOS-arm64.dmg"},
+            {"name": "ObsidianClient-2.4.0-macOS-x86_64.dmg"},
         ]
-        self.assertEqual(_select_platform_asset(assets, is_win=False, is_mac=True, mac_arch="arm64")["name"], "ObsidianClient-2.3.0-macOS-arm64.dmg")
-        self.assertEqual(_select_platform_asset(assets, is_win=False, is_mac=True, mac_arch="x86_64")["name"], "ObsidianClient-2.3.0-macOS-x86_64.dmg")
+        self.assertEqual(_select_platform_asset(assets, is_win=False, is_mac=True, mac_arch="arm64")["name"], "ObsidianClient-2.4.0-macOS-arm64.dmg")
+        self.assertEqual(_select_platform_asset(assets, is_win=False, is_mac=True, mac_arch="x86_64")["name"], "ObsidianClient-2.4.0-macOS-x86_64.dmg")
         spec_text = (Path(__file__).resolve().parent.parent / "ObsidianClient.spec").read_text(encoding="utf-8")
         self.assertIn("BUNDLE(", spec_text)
 
@@ -256,9 +256,9 @@ class TestCodexAuditFixes(unittest.TestCase):
     def test_extra_fps_jvm_jni_netty_and_culling(self):
         from launcher.fps_optimizer import build_optimized_jvm_args, tune_performance_mod_configs
         flags = build_optimized_jvm_args("obsidian_ultra", 21, 1024, 4096)
-        self.assertIn("-XX:+UseFastJNIAccessors", flags)
-        self.assertIn("-Dio.netty.buffer.checkBounds=false", flags)
-        self.assertIn("-Dio.netty.buffer.checkAccessible=false", flags)
+        self.assertNotIn("-XX:+UseFastJNIAccessors", flags)
+        self.assertNotIn("-Dio.netty.buffer.checkBounds=false", flags)
+        self.assertNotIn("-Dio.netty.buffer.checkAccessible=false", flags)
         with tempfile.TemporaryDirectory() as td:
             gdir = Path(td)
             tune_performance_mod_configs(gdir, overwrite=True)

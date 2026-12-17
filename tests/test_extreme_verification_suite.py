@@ -1,4 +1,4 @@
-"""Extreme multi-axis verification, fuzzing, parity, concurrency, and packaging test suite for Obsidian Client v2.3."""
+"""Extreme multi-axis verification, fuzzing, parity, concurrency, and packaging test suite for Obsidian Client v2.4."""
 
 from __future__ import annotations
 
@@ -41,9 +41,9 @@ class TestCrossPlatformJVMMatrix(unittest.TestCase):
                     self.assertEqual(len(flags), len(set(flags)), f"Duplicate flags for {preset}/J{jver}/{mc}")
 
                     # Core speed & safety flags always present
-                    self.assertIn("-XX:+UseFastJNIAccessors", flags)
-                    self.assertIn("-Dio.netty.buffer.checkBounds=false", flags)
-                    self.assertIn("-Dio.netty.buffer.checkAccessible=false", flags)
+                    self.assertNotIn("-XX:+UseAESIntrinsics", flags)
+                    self.assertIn("-Dio.netty.allocator.type=pooled", flags)
+                    self.assertIn("-XX:+UseCodeCacheFlushing", flags)
                     self.assertIn("-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=false", flags)
 
                     # No Java 24+ compact headers on older JVMs
@@ -104,21 +104,21 @@ class TestSecurityAndAdversarialFuzzing(unittest.TestCase):
         from launcher.updater import _is_allowed_release_url
 
         valid_urls = [
-            "https://github.com/omar9devx/obsidian-client/releases/download/v2.3.0/ObsidianClient-x86_64.AppImage",
-            "https://github.com/omar9devx/obsidian-client/releases/download/v2.3.0/ObsidianClient-2.3.0-macOS-arm64.dmg",
+            "https://github.com/omar9devx/obsidian-client/releases/download/v2.4.0/ObsidianClient-x86_64.AppImage",
+            "https://github.com/omar9devx/obsidian-client/releases/download/v2.4.0/ObsidianClient-2.4.0-macOS-arm64.dmg",
         ]
         for u in valid_urls:
             self.assertTrue(_is_allowed_release_url(u), f"Valid URL rejected: {u}")
 
         malicious_urls = [
             "",
-            "http://github.com/omar9devx/obsidian-client/releases/download/v2.3.0/a.exe",  # HTTP downgrade
-            "https://github.com/eviluser/obsidian-client/releases/download/v2.3.0/a.exe",  # Wrong owner
-            "https://github.com/omar9devx/other-repo/releases/download/v2.3.0/a.exe",      # Wrong repo
-            "https://github.com.evil.com/omar9devx/obsidian-client/releases/download/v2.3.0/a.exe",
-            "https://user:pass@github.com/omar9devx/obsidian-client/releases/download/v2.3.0/a.exe",
-            "https://github.com/omar9devx/obsidian-client/releases/download/v2.3.0/../../../evil/repo/a.exe",
-            "https://github.com/omar9devx/obsidian-client/releases/download/v2.3.0/%2e%2e/a.exe",
+            "http://github.com/omar9devx/obsidian-client/releases/download/v2.4.0/a.exe",  # HTTP downgrade
+            "https://github.com/eviluser/obsidian-client/releases/download/v2.4.0/a.exe",  # Wrong owner
+            "https://github.com/omar9devx/other-repo/releases/download/v2.4.0/a.exe",      # Wrong repo
+            "https://github.com.evil.com/omar9devx/obsidian-client/releases/download/v2.4.0/a.exe",
+            "https://user:pass@github.com/omar9devx/obsidian-client/releases/download/v2.4.0/a.exe",
+            "https://github.com/omar9devx/obsidian-client/releases/download/v2.4.0/../../../evil/repo/a.exe",
+            "https://github.com/omar9devx/obsidian-client/releases/download/v2.4.0/%2e%2e/a.exe",
             "file:///etc/passwd",
             "javascript:alert(1)",
         ]
@@ -190,9 +190,9 @@ class TestRustStaticSafetyAndParity(unittest.TestCase):
         rs_mod = (ROOT / "rust_core" / "src" / "mod_configs.rs").read_text(encoding="utf-8")
 
         for flag in (
-            "-XX:+UseFastJNIAccessors",
-            "-Dio.netty.buffer.checkBounds=false",
-            "-Dio.netty.buffer.checkAccessible=false",
+            "-XX:+UseCodeCacheFlushing",
+            "-Dio.netty.allocator.type=pooled",
+            "-XX:+DisableExplicitGC",
             "-XstartOnFirstThread",
             "-Xdock:name=Obsidian Client",
         ):
@@ -651,7 +651,7 @@ class TestMacBookIMacIntegration(unittest.TestCase):
         self.assertEqual(cmd[:2], ["/usr/bin/caffeinate", "-di"])
         self.assertEqual(env.get("OBJC_DISABLE_INITIALIZE_FORK_SAFETY"), "YES")
         self.assertEqual(env.get("NSAppSleepDisabled"), "YES")
-        self.assertEqual(env.get("SDL_VIDEO_MAC_FULLSCREEN_SPACES"), "1")
+        self.assertEqual(env.get("SDL_VIDEO_MAC_FULLSCREEN_SPACES"), "0")
         self.assertEqual(env.get("MALLOC_NANO_ZONE"), "0")
         self.assertIn("Caffeinate", boosts)
 
@@ -680,3 +680,74 @@ class TestMacBookIMacIntegration(unittest.TestCase):
         self.assertIn("--universal", mac_sh)
         self.assertIn("lipo -create", mac_sh)
         self.assertIn("codesign --verify", mac_sh)
+
+
+class TestV24ReleaseOverhaul(unittest.TestCase):
+    """Comprehensive v2.4 verification: version promotion, macOS powerhouse, max FPS, Discord RPC v2.4, Prism UI."""
+
+    def test_v24_version_promotion_across_core_files(self) -> None:
+        from launcher import __version__
+        self.assertEqual(__version__, "2.4.0")
+        self.assertIn('version = "2.4.0"', (ROOT / "rust_core" / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertIn('VERSION="2.4.0"', (ROOT / "build_macos.sh").read_text(encoding="utf-8"))
+        self.assertIn('"CFBundleShortVersionString": "2.4.0"', (ROOT / "ObsidianClient.spec").read_text(encoding="utf-8"))
+
+    def test_v24_discord_rpc_live_server_parser_and_rich_payload(self) -> None:
+        from launcher.discord_rpc import (
+            DiscordRPCManager,
+            build_activity_payload,
+            parse_server_from_log_line,
+        )
+
+        self.assertEqual(
+            parse_server_from_log_line("[12:00:01] [Render thread/INFO]: Connecting to mc.rtrix.eu, 25565"),
+            ("join", "mc.rtrix.eu"),
+        )
+        self.assertEqual(
+            parse_server_from_log_line("[12:00:01] [Render thread/INFO]: Connecting to play.example.net, 25577"),
+            ("join", "play.example.net:25577"),
+        )
+        self.assertEqual(
+            parse_server_from_log_line("[12:05:12] [Render thread/INFO]: Disconnecting from server"),
+            ("leave", ""),
+        )
+
+        act = build_activity_payload(
+            phase="playing",
+            mc_version="1.21.4",
+            loader="fabric",
+            server="mc.rtrix.eu",
+            mod_count=28,
+            app_version="2.4.0",
+        )
+        self.assertIn("28 mods", act["details"])
+        self.assertEqual(act["state"], "Multiplayer: mc.rtrix.eu")
+        self.assertIn("2.4.0", act["assets"]["large_text"])
+
+        dl = build_activity_payload(phase="downloading", mc_version="1.21.4", loader="fabric", download_label="Installing FPS Boost Suite...")
+        self.assertEqual(dl["details"], "Installing FPS Boost Suite...")
+
+        mgr = DiscordRPCManager(app_version="2.4.0")
+        self.assertTrue(callable(mgr.start_heartbeat))
+
+    def test_v24_max_fps_jvm_macos_power_and_prism_ui(self) -> None:
+        from launcher.fps_optimizer import build_optimized_jvm_args
+        from launcher.platform_utils import get_macos_power_info, is_macos_rosetta, send_macos_notification
+        from launcher.java_manager import _macos_java_arch_priority
+
+        flags = build_optimized_jvm_args("obsidian_ultra", 21, 2048, 4096, mc_version="1.21.4")
+        self.assertNotIn("-XX:+UseAESIntrinsics", flags)
+        self.assertIn("-XX:+SegmentedCodeCache", flags)
+
+        rs_jvm = (ROOT / "rust_core" / "src" / "jvm_engine.rs").read_text(encoding="utf-8")
+        self.assertIn("-XX:+UseCodeCacheFlushing", rs_jvm)
+        self.assertIn("-XX:+SegmentedCodeCache", rs_jvm)
+
+        self.assertIsInstance(get_macos_power_info(), dict)
+        self.assertIsInstance(is_macos_rosetta(), bool)
+        self.assertTrue(callable(send_macos_notification))
+        self.assertIsInstance(_macos_java_arch_priority(Path("/opt/homebrew/bin/java")), int)
+
+        css = (ROOT / "ui" / "styles.css").read_text(encoding="utf-8")
+        self.assertIn("OBSIDIAN CLIENT v2.4 — OBSIDIAN PRISM UI OVERHAUL", css)
+        self.assertIn("--bg-primary: #06070C;", css)

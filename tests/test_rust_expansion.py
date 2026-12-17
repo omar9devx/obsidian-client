@@ -183,11 +183,11 @@ class RustExpansionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            payload = root / "ObsidianClient-Setup-2.3.0.exe"
-            payload.write_bytes(b"obsidian-v2.3-binary")
-            digest = hashlib.sha256(b"obsidian-v2.3-binary").hexdigest()
+            payload = root / "ObsidianClient-Setup-2.4.0.exe"
+            payload.write_bytes(b"obsidian-v2.4-binary")
+            digest = hashlib.sha256(b"obsidian-v2.4-binary").hexdigest()
             manifest = root / "SHA256SUMS.txt"
-            manifest.write_text(f"{digest}  ObsidianClient-Setup-2.3.0.exe\n", encoding="utf-8")
+            manifest.write_text(f"{digest}  ObsidianClient-Setup-2.4.0.exe\n", encoding="utf-8")
 
             with patch.object(rust_bridge, "find_rust_core_binary", return_value=None):
                 res_direct = updater.verify_update_sha256(payload, digest)

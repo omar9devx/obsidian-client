@@ -116,30 +116,20 @@ pub fn build_optimized_jvm_args_with_env(
         "-Dsun.net.inetaddr.ttl=60".to_string(),
         "-Dnetworkaddress.cache.ttl=60".to_string(),
         "-Djoml.sinLookup=false".to_string(),
-        "-Dorg.lwjgl.util.NoChecks=true".to_string(),
         "-Dorg.lwjgl.util.Debug=false".to_string(),
         "-Dorg.lwjgl.util.DebugAllocator=false".to_string(),
+        "-Dorg.lwjgl.system.stackSize=256".to_string(),
+        "-Djdk.nio.maxCachedBufferSize=262144".to_string(),
         "-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=false".to_string(),
         "-Dio.netty.allocator.type=pooled".to_string(),
         "-Dio.netty.noPreferDirect=false".to_string(),
-        "-Dio.netty.buffer.checkBounds=false".to_string(),
-        "-Dio.netty.buffer.checkAccessible=false".to_string(),
-        "-XX:+UseFastJNIAccessors".to_string(),
         "-XX:+UnlockExperimentalVMOptions".to_string(),
-        "-XX:+UnlockDiagnosticVMOptions".to_string(),
-        "-XX:+AlwaysActAsServerClassMachine".to_string(),
-        "-XX:+TieredCompilation".to_string(),
-        "-XX:+OptimizeStringConcat".to_string(),
-        "-XX:+UseAESIntrinsics".to_string(),
-        "-XX:AllocatePrefetchStyle=1".to_string(),
         "-Dfml.readTimeout=120".to_string(),
         "-Dlog4j2.formatMsgNoLookups=true".to_string(),
         "-Dfml.earlyprogresswindow=false".to_string(),
         "-Dsun.rmi.dgc.server.gcInterval=2147483646".to_string(),
-        "-XX:+UseThreadPriorities".to_string(),
         "-XX:+DisableExplicitGC".to_string(),
         "-XX:+PerfDisableSharedMem".to_string(),
-        "-XX:InitialCodeCacheSize=64M".to_string(),
         "-XX:ReservedCodeCacheSize=512M".to_string(),
         "-XX:+UseCodeCacheFlushing".to_string(),
     ];
@@ -149,8 +139,7 @@ pub fn build_optimized_jvm_args_with_env(
             "-Dsun.java2d.d3d=false".to_string(),
             "-Dsun.java2d.noddraw=true".to_string(),
             "-Dsun.java2d.ddoffscreen=false".to_string(),
-            "-Dorg.lwjgl.glfw.checkThread0=false".to_string(),
-        ]);
+            ]);
     } else if cfg!(target_os = "macos") {
         base.push("-XstartOnFirstThread".to_string());
         base.push("-Xdock:name=Obsidian Client".to_string());
@@ -164,7 +153,7 @@ pub fn build_optimized_jvm_args_with_env(
     if java_major >= 17 {
         base.push("-XX:+SegmentedCodeCache".to_string());
     }
-    if !matches!(p.as_str(), "low_end" | "extreme_fps" | "low_ram")
+    if !matches!(p.as_str(), "low_end" | "extreme_fps" | "low_ram" | "obsidian_lokey")
         && (3072..=12288).contains(&safe_max)
     {
         base.push("-XX:+AlwaysPreTouch".to_string());
@@ -174,6 +163,7 @@ pub fn build_optimized_jvm_args_with_env(
         base.push("-Dfml.ignorePatchDiscrepancies=true".to_string());
     }
 
+    let cores = cores_count.max(1);
     match p.as_str() {
         "custom" => {
             for tok in split_custom_args(custom_args) {
@@ -182,7 +172,6 @@ pub fn build_optimized_jvm_args_with_env(
             dedupe_flags(base)
         }
         "hyperdrive" | "obsidian_ultra" => {
-            let cores = cores_count.max(1);
             let pgc = if cores <= 4 {
                 2
             } else if cores <= 8 {
@@ -224,6 +213,131 @@ pub fn build_optimized_jvm_args_with_env(
             }
             dedupe_flags(base)
         }
+        "obsidian_cloor" => {
+            let mut flags = base;
+            let c2_turbo: [&str; 8] = [
+                "-XX:+UseNUMA",
+                "-XX:+UseFastUnorderedTimeStamps",
+                "-XX:+TieredCompilation",
+                "-XX:TieredStopAtLevel=4",
+                "-XX:CompileThresholdScaling=0.8",
+                "-XX:+Inline",
+                "-XX:MaxInlineLevel=15",
+                "-XX:FreqInlineSize=450",
+            ];
+            if java_major >= 21 && safe_max >= 256 {
+                let soft_mb = (((safe_max as f64 * 0.95) as u32 / 32) * 32)
+                    .max(safe_min)
+                    .min(safe_max);
+                let cgc = (cores / 4).clamp(1, 3);
+                let pgc = (cores / 2).clamp(2, 8);
+                flags.push("-XX:+UseZGC".into());
+                if java_major < 24 {
+                    flags.push("-XX:+ZGenerational".into());
+                }
+                flags.extend([
+                    "-XX:-ZUncommit".into(),
+                    "-XX:ZAllocationSpikeTolerance=4".into(),
+                    "-XX:ZCollectionInterval=0".into(),
+                    format!("-XX:SoftMaxHeapSize={soft_mb}M"),
+                    format!("-XX:ConcGCThreads={cgc}"),
+                    format!("-XX:ParallelGCThreads={pgc}"),
+                    "-XX:SoftRefLRUPolicyMSPerMB=150".into(),
+                    "-XX:+AlwaysPreTouch".into(),
+                ]);
+                for f in c2_turbo {
+                    flags.push(f.into());
+                }
+                dedupe_flags(flags)
+            } else {
+                let pgc = (cores / 2).clamp(2, 6);
+                let cgc = (pgc / 2).max(1);
+                flags.extend([
+                    "-XX:+UseG1GC".into(),
+                    format!("-XX:ParallelGCThreads={pgc}"),
+                    format!("-XX:ConcGCThreads={cgc}"),
+                    "-XX:+ParallelRefProcEnabled".into(),
+                    "-XX:MaxGCPauseMillis=8".into(),
+                    if safe_max >= 6144 { "-XX:G1HeapRegionSize=16M" } else { "-XX:G1HeapRegionSize=8M" }.into(),
+                    if safe_max >= 4096 { "-XX:G1NewSizePercent=35" } else { "-XX:G1NewSizePercent=25" }.into(),
+                    if safe_max >= 4096 { "-XX:G1MaxNewSizePercent=55" } else { "-XX:G1MaxNewSizePercent=45" }.into(),
+                    "-XX:G1ReservePercent=18".into(),
+                    "-XX:InitiatingHeapOccupancyPercent=20".into(),
+                    "-XX:G1HeapWastePercent=5".into(),
+                    "-XX:G1MixedGCCountTarget=10".into(),
+                    "-XX:G1MixedGCLiveThresholdPercent=88".into(),
+                    "-XX:G1RSetUpdatingPauseTimePercent=5".into(),
+                    "-XX:MaxTenuringThreshold=1".into(),
+                    "-XX:SurvivorRatio=32".into(),
+                    "-XX:SoftRefLRUPolicyMSPerMB=200".into(),
+                ]);
+                if java_major >= 17 {
+                    flags.push("-XX:G1PeriodicGCInterval=0".into());
+                }
+                if safe_max >= 4096 {
+                    flags.push("-XX:+AlwaysPreTouch".into());
+                }
+                for f in c2_turbo {
+                    flags.push(f.into());
+                }
+                dedupe_flags(flags)
+            }
+        }
+        "obsidian_lokey" => {
+            let mut flags = base;
+            if java_major >= 21 && safe_max >= 256 {
+                let soft_mb = (((safe_max as f64 * 0.90) as u32 / 32) * 32)
+                    .max(safe_min)
+                    .min(safe_max);
+                let cgc = (cores / 4).clamp(1, 4);
+                let pgc = (cores / 2).clamp(2, 6);
+                flags.push("-XX:+UseZGC".into());
+                if java_major < 24 {
+                    flags.push("-XX:+ZGenerational".into());
+                }
+                flags.extend([
+                    "-XX:-ZUncommit".into(),
+                    "-XX:ZAllocationSpikeTolerance=5".into(),
+                    format!("-XX:SoftMaxHeapSize={soft_mb}M"),
+                    format!("-XX:ConcGCThreads={cgc}"),
+                    format!("-XX:ParallelGCThreads={pgc}"),
+                    "-XX:SoftRefLRUPolicyMSPerMB=250".into(),
+                ]);
+                if safe_max >= 4096 {
+                    flags.push("-XX:+AlwaysPreTouch".into());
+                }
+                dedupe_flags(flags)
+            } else {
+                let pgc = (cores / 2).clamp(1, 4);
+                let cgc = (pgc / 2).max(1);
+                flags.extend([
+                    "-XX:+UseG1GC".into(),
+                    format!("-XX:ParallelGCThreads={pgc}"),
+                    format!("-XX:ConcGCThreads={cgc}"),
+                    "-XX:+ParallelRefProcEnabled".into(),
+                    "-XX:MaxGCPauseMillis=6".into(),
+                    if safe_max > 4096 { "-XX:G1HeapRegionSize=8M" } else { "-XX:G1HeapRegionSize=4M" }.into(),
+                    "-XX:G1NewSizePercent=20".into(),
+                    "-XX:G1MaxNewSizePercent=35".into(),
+                    "-XX:G1ReservePercent=15".into(),
+                    "-XX:InitiatingHeapOccupancyPercent=25".into(),
+                    "-XX:G1HeapWastePercent=5".into(),
+                    "-XX:G1MixedGCCountTarget=12".into(),
+                    "-XX:G1MixedGCLiveThresholdPercent=85".into(),
+                    "-XX:G1RSetUpdatingPauseTimePercent=5".into(),
+                    "-XX:MaxTenuringThreshold=1".into(),
+                    "-XX:SurvivorRatio=32".into(),
+                    "-XX:SoftRefLRUPolicyMSPerMB=250".into(),
+                ]);
+                if java_major >= 17 {
+                    flags.push("-XX:G1PeriodicGCInterval=0".into());
+                }
+                if cores <= 2 {
+                    flags.push("-XX:CICompilerCount=2".into());
+                }
+                dedupe_flags(flags)
+            }
+        }
         "zgc" | "zgc_smooth" => {
             if java_major >= 24 {
                 base.extend([
@@ -251,8 +365,7 @@ pub fn build_optimized_jvm_args_with_env(
             }
             dedupe_flags(base)
         }
-        "extreme_fps" | "low_ram" | "low_end" => {
-            let cores = cores_count.max(1);
+        "obsidian_mini" | "obsidian_lite" | "extreme_fps" | "low_ram" | "low_end" => {
             base.extend([
                 "-XX:+UseG1GC".to_string(),
                 "-XX:+UseStringDeduplication".to_string(),

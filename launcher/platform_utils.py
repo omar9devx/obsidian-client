@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import platform
 import shutil
 import sys
@@ -110,6 +111,8 @@ def _detect_platform_info_cached() -> dict[str, Any]:
         "is_windows": is_windows(),
         "is_macos": is_macos(),
         "macos_device": detect_macos_device_family(),
+        "macos_power": get_macos_power_info(),
+        "macos_rosetta": is_macos_rosetta(),
         "distro": distro,
         "display_server": display,
         "label": label,
@@ -161,3 +164,56 @@ def detect_macos_device_family() -> str:
         return classify_macos_model(out)
     except Exception:
         return "Mac"
+
+
+def get_macos_power_info() -> dict[str, Any]:
+    """Return MacBook/iMac power source (AC vs Battery) and charge percentage on macOS."""
+    if not is_macos():
+        return {"supported": False, "on_ac": True, "percent": None}
+    try:
+        out = subprocess.check_output(
+            ["pmset", "-g", "batt"],
+            text=True,
+            timeout=1.5,
+            stderr=subprocess.DEVNULL,
+        )
+        low = out.lower()
+        on_ac = "ac power" in low or "battery" not in low
+        m = re.search(r"(\d{1,3})%", out)
+        pct = int(m.group(1)) if m else None
+        return {"supported": True, "on_ac": on_ac, "percent": pct}
+    except Exception:
+        return {"supported": True, "on_ac": True, "percent": None}
+
+
+def is_macos_rosetta() -> bool:
+    """Detect if running under Rosetta 2 translation on Apple Silicon."""
+    if not is_macos():
+        return False
+    try:
+        out = subprocess.check_output(
+            ["sysctl", "-n", "sysctl.proc_translated"],
+            text=True,
+            timeout=1.0,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        return out == "1"
+    except Exception:
+        return False
+
+
+def send_macos_notification(title: str, message: str) -> bool:
+    """Send a native macOS Notification Center alert via osascript (non-blocking)."""
+    if not is_macos() or not shutil.which("osascript"):
+        return False
+    safe_t = (title or "Obsidian Client").replace("\\", "\\\\").replace('"', '\\"')
+    safe_m = (message or "").replace("\\", "\\\\").replace('"', '\\"')
+    try:
+        subprocess.Popen(
+            ["osascript", "-e", f'display notification "{safe_m}" with title "{safe_t}"'],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True
+    except Exception:
+        return False

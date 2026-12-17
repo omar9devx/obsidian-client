@@ -1,6 +1,6 @@
 [package]
 name = "obsidian-core"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2021"
 license = "MIT"
 authors = ["Obsidian Client Contributors"]
@@ -29,4 +29,13 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3
+
+[profile.release.package.simd-adler32]
 opt-level = 3

@@ -1,10 +1,10 @@
 /* ==========================================================================
-   Obsidian Client v2.3 — Frontend Controller
+   Obsidian Client v2.4 — Frontend Controller
    ========================================================================== */
 
 const state = {
   appName: "Obsidian Client",
-  appVersion: "2.3.0",
+  appVersion: "2.4.0",
   instancesMeta: [],
   consoleAutoScroll: true,
   pwStep: 1,
@@ -2094,6 +2094,7 @@ function closeEditProfileModal() {
 
 function syncLaunchStopButtons(running, versionLabel = "Minecraft") {
   state.gameRunning = Boolean(running);
+  document.body.classList.toggle("game-running-idle", state.gameRunning);
   document.body.classList.toggle("game-running", state.gameRunning);
   document.documentElement.dataset.gameRunning = state.gameRunning ? "true" : "false";
   const playBtn = $("btn-play");
@@ -2483,6 +2484,9 @@ async function triggerLaunch() {
   } catch (err) {
     state.launching = false;
     $("launch-dock")?.classList.remove("launching");
+    hideProgress();
+    syncLaunchStopButtons(false);
+    setLauncherStatus("ready", "Ready");
     showToast(err.message || String(err), "error");
   }
 }
@@ -2525,12 +2529,28 @@ window.__onBackendEvent = (eventName, payload = {}) => {
     showProgress(payload.stage || "Working...", payload.percent || 0);
   } else if (eventName === "game_state") {
     state.launching = false;
+    if (!payload.running) {
+      state.liveServer = "";
+      updateLiveServerBadge("");
+    }
     syncLaunchStopButtons(Boolean(payload.running), payload.version || "Minecraft");
+  } else if (eventName === "game_server_changed") {
+    state.liveServer = payload?.server || "";
+    updateLiveServerBadge(state.liveServer);
+  } else if (eventName === "ultra_perf_progress") {
+    renderUltraPerfProgress(payload || {});
+  } else if (eventName === "ultra_perf_done") {
+    handleUltraPerfDone(payload || {});
   } else if (eventName === "launch_result") {
     state.launching = false;
+    $("launch-dock")?.classList.remove("launching");
     if (!payload.ok) {
+      hideProgress();
       syncLaunchStopButtons(false);
-      showToast(payload.error || "Launch failed.", "error");
+      setLauncherStatus("ready", "Ready");
+      if (!payload.cancelled) {
+        showToast(payload.error || "Launch failed.", "error");
+      }
     } else {
       syncLaunchStopButtons(true, payload.version || "Minecraft");
       showToast(`Minecraft launched (PID ${payload.pid})!`, "success");
@@ -3886,7 +3906,7 @@ async function reloadBootstrapConfig() {
   if (!api()) return;
   const boot = await api().get_bootstrap_state();
   state.appName = boot.app_name || "Obsidian Client";
-  state.appVersion = boot.app_version || "2.3.0";
+  state.appVersion = boot.app_version || "2.4.0";
   state.config = boot.config;
   state.translations = boot.translations || state.translations;
   state.accentColors = boot.accent_colors || {};
@@ -4227,7 +4247,7 @@ let _sgSaveTimer = null;
 let _sgSaveQueue = Promise.resolve();
 
 function saveShiftGuiDebounced(_immediate = false) {
-  // Shift GUI is locked/disabled in Obsidian Client v2.3 FPS release.
+  // Shift GUI is locked/disabled in Obsidian Client v2.4 FPS release.
 }
 
 async function loadShiftGuiStudio() {
@@ -4524,7 +4544,7 @@ function wireShiftGuiEvents() {
 }
 
 
-// --- v2.3 Discord RPC & GitHub Self-Updater ---
+// --- v2.4 Discord RPC & GitHub Self-Updater ---
 let __pendingUpdateAsset = null;
 
 async function syncDiscordRpcSettings() {
@@ -4602,7 +4622,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
 
 /* ==========================================================================
-   v2.3 Global Fixed-Position Sidebar Tooltip Portal (Zero Clipping / Topmost)
+   v2.4 Global Fixed-Position Sidebar Tooltip Portal (Zero Clipping / Topmost)
    ========================================================================== */
 function wireRailTooltipPortal() {
   const tip = $("obsidian-rail-tooltip");
@@ -4651,7 +4671,211 @@ function wireRailTooltipPortal() {
   window.addEventListener("resize", hideTip);
 }
 
-// v2.3 Zero-GPU-Overhead Sleep Mode when window is minimized/hidden
+// v2.4 Zero-GPU-Overhead Sleep Mode when window is minimized/hidden
 document.addEventListener("visibilitychange", () => {
   document.documentElement.dataset.windowHidden = document.hidden ? "true" : "false";
 });
+
+function updateLiveServerBadge(server) {
+  let pill = document.getElementById("obsidian-live-server-pill");
+  const clean = String(server || "").trim();
+  if (!clean) {
+    if (pill) pill.remove();
+    return;
+  }
+  const host = document.querySelector(".topbar-actions") || document.querySelector(".topbar");
+  if (!host) return;
+  if (!pill) {
+    pill = document.createElement("span");
+    pill.id = "obsidian-live-server-pill";
+    pill.className = "live-server-pill";
+    host.prepend(pill);
+  }
+  pill.textContent = clean;
+  pill.title = clean;
+}
+
+function syncUltraPerfButton(enabled) {
+  const btn = $("btn-ultra-perf");
+  if (!btn) return;
+  btn.classList.toggle("active", Boolean(enabled));
+  const label = btn.querySelector("span");
+  if (label) {
+    label.textContent = enabled ? "ULTRA-PERF ON" : "ULTRA-PERF";
+  }
+}
+
+function renderUltraPerfReport(report) {
+  const grid = $("ultra-perf-report-grid");
+  if (!grid) return;
+  if (!report || !report.applied) {
+    grid.classList.add("hidden");
+    grid.innerHTML = "";
+    return;
+  }
+  const hw = report.hardware || {};
+  const ap = report.applied || {};
+  const sc = report.scores || {};
+  const ver = report.verification || {};
+  const verLabel = ver.passed ? `✓ Verified (${ver.total_checks || 0}/${ver.total_checks || 0})` : "Checked";
+  const wb = ap.winning_gc_benchmark || null;
+  const gcSummary = wb
+    ? `${ap.jvm_preset || "obsidian_ultra"} · ${wb.max_pause_ms}ms max · ${Math.round(wb.ops_per_sec || 0).toLocaleString()} ops/s`
+    : `${ap.jvm_preset || "obsidian_ultra"} (${ap.jvm_flags_count || 0} flags)`;
+  const javaLabel = `${ap.java_detected_version || "Auto"} · ${ap.jvm_flags_verified ? "JDK Verified ✓" : "Checked"}`;
+  const storageLabel = `${hw.storage_is_ssd ? "SSD" : "HDD"} · ${(hw.storage_random_4k_iops || 0).toLocaleString()} 4K IOPS`;
+  const thermalLabel = `${ap.chunk_builder_threads || 2} chunk T · ${hw.thermal_drop_pct || 0}% thermal drop`;
+  const items = [
+    ["Tier / Score", `${String(report.tier || "mid").toUpperCase()} (${sc.composite || 0}/100)`],
+    ["Bottleneck", `${String(report.primary_bottleneck || "balanced").replace(/_/g, " ").toUpperCase()}`],
+    ["Java Runtime", javaLabel],
+    ["GC Winner", gcSummary],
+    ["RAM / Threads", `${ap.ram_max_mb || 4096} MB · ${thermalLabel}`],
+    ["GPU / Display", `${hw.gpu_name || "Detected"} · ${hw.display_hz || 60}Hz`],
+    ["Storage / Render", `${storageLabel} · ${ap.render_distance || 8}/${ap.simulation_distance || 6} ch`],
+    ["Zero-Crash Audit", `${verLabel} · ${(ap.quarantined_mods || []).length + (ap.cleaned_duplicate_mods || []).length} cleaned`],
+  ];
+  const gcRows = Array.isArray(ap.gc_benchmarks) && ap.gc_benchmarks.length
+    ? `<div class="ultra-perf-stat ultra-perf-gc-wrap" style="grid-column:1/-1">
+         <span class="muted">Live JVM GC Benchmark Comparison</span>
+         <div class="ultra-perf-gc-table">
+           ${ap.gc_benchmarks.map(b => {
+             const g = b.gc_benchmark || {};
+             const isWin = b.preset === ap.jvm_preset;
+             return `<div class="ultra-perf-gc-row ${isWin ? "winner" : ""}">
+               <span>${escapeHtml(b.preset)}${isWin ? " ★" : ""}</span>
+               <span>${g.ops_per_sec ? Math.round(g.ops_per_sec).toLocaleString() + " ops/s" : "n/a"}</span>
+               <span>p99: ${g.p99_ms != null ? g.p99_ms + "ms" : "-"}</span>
+               <span>max: ${g.max_pause_ms != null ? g.max_pause_ms + "ms" : "-"}</span>
+             </div>`;
+           }).join("")}
+         </div>
+       </div>`
+    : "";
+  const recs = Array.isArray(report.recommendations) && report.recommendations.length
+    ? `<div class="ultra-perf-stat" style="grid-column:1/-1"><span class="muted">Smart Insights</span><strong>${report.recommendations.map(r => escapeHtml(r)).join(" · ")}</strong></div>`
+    : "";
+  grid.innerHTML = items
+    .map(([k, v]) => `<div class="ultra-perf-stat"><span class="muted">${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`)
+    .join("") + gcRows + recs;
+  grid.classList.remove("hidden");
+}
+
+function renderUltraPerfProgress(payload) {
+  const wrap = $("ultra-perf-progress-wrap");
+  if (wrap) wrap.classList.remove("hidden");
+  const stage = $("ultra-perf-stage");
+  const pct = $("ultra-perf-percent");
+  const fill = $("ultra-perf-fill");
+  const detail = $("ultra-perf-detail");
+  const p = Math.max(0, Math.min(100, Number(payload.percent || 0)));
+  if (stage) stage.textContent = payload.stage || "Calibrating...";
+  if (pct) pct.textContent = `${p}%`;
+  if (fill) fill.style.width = `${p}%`;
+  if (detail) detail.textContent = payload.detail || "";
+}
+
+function handleUltraPerfDone(payload) {
+  const confirmBtn = $("btn-ultra-perf-confirm");
+  const cancelBtn = $("btn-ultra-perf-cancel");
+  const disableBtn = $("btn-ultra-perf-disable");
+  if (confirmBtn) confirmBtn.disabled = false;
+  if (cancelBtn) cancelBtn.disabled = false;
+  if (!payload.ok) {
+    showToast(payload.error || "ULTRA-PERF calibration failed.", "error");
+    return;
+  }
+  const report = payload.report || {};
+  syncUltraPerfButton(true);
+  renderUltraPerfReport(report);
+  if (disableBtn) disableBtn.classList.remove("hidden");
+  showToast(
+    state.config?.language === "ar"
+      ? `تم تفعيل ULTRA-PERF بنجاح (${report.tier || "optimal"} · ${report.scores?.composite || 0}/100)!`
+      : `ULTRA-PERF activated (${report.tier || "optimal"} · ${report.scores?.composite || 0}/100)!`,
+    "success",
+  );
+  if (typeof loadConfig === "function") {
+    loadConfig().catch(() => {});
+  }
+}
+
+async function openUltraPerfModal() {
+  const modal = $("ultra-perf-modal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  const disableBtn = $("btn-ultra-perf-disable");
+  const progressWrap = $("ultra-perf-progress-wrap");
+  try {
+    const status = await api().get_ultra_perf_status();
+    syncUltraPerfButton(Boolean(status?.enabled));
+    if (disableBtn) disableBtn.classList.toggle("hidden", !status?.enabled);
+    if (progressWrap && !status?.running) progressWrap.classList.add("hidden");
+    renderUltraPerfReport(status?.report);
+  } catch (_) {}
+}
+
+function closeUltraPerfModal() {
+  const modal = $("ultra-perf-modal");
+  if (modal) modal.classList.add("hidden");
+}
+
+function bindUltraPerfUI() {
+  const topBtn = $("btn-ultra-perf");
+  const closeBtn = $("btn-close-ultra-perf");
+  const cancelBtn = $("btn-ultra-perf-cancel");
+  const confirmBtn = $("btn-ultra-perf-confirm");
+  const disableBtn = $("btn-ultra-perf-disable");
+  if (topBtn && !topBtn.dataset.bound) {
+    topBtn.dataset.bound = "1";
+    topBtn.addEventListener("click", openUltraPerfModal);
+  }
+  if (closeBtn && !closeBtn.dataset.bound) {
+    closeBtn.dataset.bound = "1";
+    closeBtn.addEventListener("click", closeUltraPerfModal);
+  }
+  if (cancelBtn && !cancelBtn.dataset.bound) {
+    cancelBtn.dataset.bound = "1";
+    cancelBtn.addEventListener("click", closeUltraPerfModal);
+  }
+  if (confirmBtn && !confirmBtn.dataset.bound) {
+    confirmBtn.dataset.bound = "1";
+    confirmBtn.addEventListener("click", async () => {
+      confirmBtn.disabled = true;
+      if (cancelBtn) cancelBtn.disabled = true;
+      renderUltraPerfProgress({ stage: "Starting ULTRA-PERF calibration...", percent: 5, detail: "" });
+      try {
+        const res = await api().start_ultra_perf_calibration();
+        if (!res?.ok) {
+          confirmBtn.disabled = false;
+          if (cancelBtn) cancelBtn.disabled = false;
+          showToast(res?.error || "Could not start ULTRA-PERF.", "error");
+        }
+      } catch (err) {
+        confirmBtn.disabled = false;
+        if (cancelBtn) cancelBtn.disabled = false;
+        showToast(String(err), "error");
+      }
+    });
+  }
+  if (disableBtn && !disableBtn.dataset.bound) {
+    disableBtn.dataset.bound = "1";
+    disableBtn.addEventListener("click", async () => {
+      try {
+        await api().disable_ultra_perf();
+        syncUltraPerfButton(false);
+        disableBtn.classList.add("hidden");
+        showToast(state.config?.language === "ar" ? "تم إيقاف وضع ULTRA-PERF." : "ULTRA-PERF disabled.", "info");
+      } catch (err) {
+        showToast(String(err), "error");
+      }
+    });
+  }
+  setTimeout(async () => {
+    try {
+      const status = await api().get_ultra_perf_status();
+      syncUltraPerfButton(Boolean(status?.enabled));
+    } catch (_) {}
+  }, 500);
+}
+document.addEventListener("DOMContentLoaded", bindUltraPerfUI);

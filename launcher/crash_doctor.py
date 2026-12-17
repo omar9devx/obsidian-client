@@ -51,6 +51,20 @@ CRASH_RULES: list[tuple[str, str, str, str, str]] = [
         "Open Installed Mods Manager",
     ),
     (
+        r"Duplicate mod|Mod ID .* is already registered|found duplicate mods",
+        "Duplicate Mod JAR Detected",
+        "Two versions of the same mod are installed in your mods/ folder. Clean duplicate mod JARs to fix this immediately.",
+        "clean_dupes",
+        "Clean Duplicate Mods",
+    ),
+    (
+        r"me\.jellysquid\.mods\.sodium|net\.caffeinemc\.mods\.sodium|net\.raphimc\.immediatelyfast",
+        "Renderer Mod (Sodium / ImmediatelyFast) Crash",
+        "A Sodium or ImmediatelyFast config option (such as persistent mapping or experimental batching) conflicted with your GPU driver. Auto-heal mod configs to apply safe driver settings.",
+        "heal_mod_configs",
+        "Auto-Heal Mod Configs",
+    ),
+    (
         r"MixinApplyError|MixinTransformerError",
         "Mod Mixin Conflict",
         "Two mods tried to patch the same Minecraft class. Disable the conflicting mod in Installed Mods Manager.",
@@ -95,29 +109,60 @@ CRASH_RULES: list[tuple[str, str, str, str, str]] = [
 ]
 
 
+_CULPRIT_PATTERNS = (
+    re.compile(r"Suspected Mods?:\s*([A-Za-z0-9_\-\. ]+?)\s*(?:\(|\)|,|$)", re.I),
+    re.compile(r"from mod\s+([a-z][a-z0-9_\-]{1,40})", re.I),
+    re.compile(r"Mixin config\s+([a-z0-9_\-]+)\.mixins\.json", re.I),
+    re.compile(r"Mod\s+'([^']+)'\s+\(([a-z0-9_\-]+)\)\s+requires", re.I),
+)
+
+
+def extract_culprit_mod(lines: list[str]) -> str:
+    """Extract the most likely offending mod name/ID from Minecraft/Fabric/Forge crash logs."""
+    tail = "\n".join(lines[-200:])
+    for pat in _CULPRIT_PATTERNS:
+        m = pat.search(tail)
+        if m:
+            val = (m.group(m.lastindex or 1) or "").strip()
+            if val and val.lower() not in ("minecraft", "fabricloader", "java", "none", "unknown"):
+                return val
+    return ""
+
+
 def analyze_crash_log(lines: list[str], exit_code: int) -> dict[str, Any] | None:
-    """Inspect recent Minecraft stdout/stderr lines and return an actionable diagnosis if crashed."""
+    """Inspect recent Minecraft stdout/stderr lines and return an actionable diagnosis + culprit mod."""
     if exit_code == 0:
         return None
+    culprit = extract_culprit_mod(lines)
     rust_diag = rust_analyze_crash(lines, exit_code)
     if rust_diag is not None:
+        if culprit and not rust_diag.get("culprit_mod"):
+            rust_diag["culprit_mod"] = culprit
         return rust_diag
     tail = "\n".join(lines[-160:])
     for pattern, title, advice, action_id, action_label in CRASH_RULES:
         if re.search(pattern, tail, re.IGNORECASE):
+            if culprit:
+                advice = f"{advice} (Suspected mod: {culprit})"
             return {
                 "exit_code": exit_code,
                 "title": title,
                 "advice": advice,
                 "action_id": action_id,
                 "action_label": action_label,
+                "culprit_mod": culprit,
             }
     return {
         "exit_code": exit_code,
         "title": f"Minecraft Exited Unexpectedly (Code {exit_code})",
-        "advice": "Check the Live Console tab for the full stack trace, or try running Auto-Detect Best Performance in Boost & Mods.",
+        "advice": (
+            f"Suspected mod: {culprit}. Inspect Live Console or disable it in Boost & Mods."
+            if culprit
+            else "Check the Live Console tab for the full stack trace, or try running ULTRA-PERF in the top bar."
+        ),
         "action_id": "open_console",
         "action_label": "Inspect Live Console",
+        "culprit_mod": culprit,
     }
 
 
@@ -249,6 +294,19 @@ def ping_server_tcp(address: str, timeout: float = 2.0) -> dict[str, Any]:
                         fav = data.get("favicon")
                         if isinstance(fav, str) and len(fav) <= 65536 and _SAFE_PNG_FAVICON_RE.match(fav):
                             info["favicon"] = fav.replace("\r", "").replace("\n", "")
+                    # Measure actual Minecraft SLP Ping/Pong RTT (packet 0x01 + 8-byte payload)
+                    try:
+                        ping_payload = struct.pack(">q", int(time.time() * 1000))
+                        ping_pkt = b"\x01" + ping_payload
+                        t_ping = time.perf_counter()
+                        sock.sendall(_pack_varint(len(ping_pkt)) + ping_pkt)
+                        _pong_len = _read_varint(sock)
+                        pong_id = _read_varint(sock)
+                        if pong_id == 1:
+                            _recv_exact(sock, 8)
+                            info["latency_ms"] = max(1, int((time.perf_counter() - t_ping) * 1000))
+                    except Exception:
+                        pass
             except Exception:
                 pass
             return info

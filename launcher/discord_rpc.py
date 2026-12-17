@@ -1,9 +1,15 @@
-"""Pure-Python cross-platform Discord Rich Presence (IPC) client for Obsidian Client."""
+"""Pure-Python cross-platform Discord Rich Presence (IPC) client v2.4 for Obsidian Client.
+
+Supports Windows named pipes, macOS ($TMPDIR), and Linux (native, Flatpak, Snap, Vesktop),
+live multiplayer server detection from Minecraft logs, mod count & preset metadata,
+downloading/launching/playing phases, and automatic background reconnection.
+"""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import struct
 import threading
@@ -14,6 +20,40 @@ from typing import Any
 DEFAULT_DISCORD_CLIENT_ID = os.environ.get("OBSIDIAN_DISCORD_CLIENT_ID", "1318234567890123456")
 GITHUB_REPO_URL = "https://github.com/omar9devx/obsidian-client"
 DISCORD_INVITE_URL = "https://discord.gg/zFDwEK6vCb"
+
+_LOG_CONNECT_RE = re.compile(
+    r"Connecting to\s+([A-Za-z0-9._-]+)(?:,\s*(\d{2,5}))?",
+    re.IGNORECASE,
+)
+_LOG_DISCONNECT_PATTERNS = (
+    "disconnecting from server",
+    "disconnected from server",
+    "stopping singleplayer server",
+    "lost connection:",
+)
+
+
+def parse_server_from_log_line(line: str) -> tuple[str, str]:
+    """Parse a live Minecraft stdout line for multiplayer server join/leave events.
+
+    Returns:
+        ("join", "host[:port]") when connecting to a multiplayer server,
+        ("leave", "") when disconnecting back to menu,
+        ("", "") otherwise.
+    """
+    if not line:
+        return "", ""
+    m = _LOG_CONNECT_RE.search(line)
+    if m:
+        host = m.group(1).strip().rstrip(".")
+        port = (m.group(2) or "").strip()
+        if host and host.lower() not in ("localhost", "127.0.0.1", "0.0.0.0"):
+            addr = f"{host}:{port}" if port and port != "25565" else host
+            return "join", addr
+    low = line.lower()
+    if any(p in low for p in _LOG_DISCONNECT_PATTERNS):
+        return "leave", ""
+    return "", ""
 
 
 def _loader_asset(loader: str) -> tuple[str, str]:
@@ -37,25 +77,40 @@ def build_activity_payload(
     username: str = "",
     show_server: bool = True,
     start_ts: int | None = None,
-    app_version: str = "2.3.0",
+    app_version: str = "2.4.0",
+    mod_count: int = 0,
+    preset: str = "",
+    profile_name: str = "",
+    download_label: str = "",
 ) -> dict[str, Any]:
-    """Build a Discord SET_ACTIVITY payload for launcher/launching/playing phases."""
+    """Build a rich Discord SET_ACTIVITY payload for launcher/downloading/launching/playing phases."""
     p = (phase or "launcher").strip().lower()
     ver = (mc_version or "").strip()
     loader_key, loader_name = _loader_asset(loader)
+    mods_suffix = f" • {int(mod_count)} mods" if int(mod_count or 0) > 0 else ""
 
     if p == "playing":
-        details = f"Playing Minecraft {ver} ({loader_name})".strip() if ver else f"Playing Minecraft ({loader_name})"
+        details = (
+            f"Playing Minecraft {ver} ({loader_name}){mods_suffix}".strip()
+            if ver
+            else f"Playing Minecraft ({loader_name}){mods_suffix}"
+        )
         if server:
             state = f"Multiplayer: {server}" if show_server else "Playing Multiplayer"
+        elif profile_name:
+            state = f"Singleplayer • {profile_name}"
         else:
             state = f"Singleplayer • {username}" if username else "Singleplayer"
+    elif p == "downloading":
+        details = download_label.strip() if download_label.strip() else "Downloading Game Assets..."
+        state = f"{ver} ({loader_name})" if ver else "Obsidian Rust Core Downloader"
     elif p == "launching":
         details = f"Launching Minecraft {ver} ({loader_name})".strip() if ver else "Launching Minecraft"
-        state = "Preparing JVM & FPS Engine..."
+        preset_txt = preset.replace("_", " ").title() if preset else "Obsidian Ultra"
+        state = f"FPS Engine: {preset_txt}"
     else:
         details = "In Launcher — Ready to Play"
-        state = f"Selected: {ver} ({loader_name})" if ver else "Managing Mods & Profiles"
+        state = f"Selected: {ver} ({loader_name}){mods_suffix}" if ver else "Managing Mods & Profiles"
 
     activity: dict[str, Any] = {
         "details": details[:128],
@@ -64,11 +119,11 @@ def build_activity_payload(
             "large_image": "obsidian_logo",
             "large_text": f"Obsidian Client v{app_version}",
             "small_image": loader_key,
-            "small_text": loader_name,
+            "small_text": f"{loader_name} • Obsidian v{app_version}",
         },
         "buttons": [
-            {"label": "Obsidian Client", "url": GITHUB_REPO_URL},
-            {"label": "Discord Community", "url": DISCORD_INVITE_URL},
+            {"label": "Download Obsidian Client", "url": GITHUB_REPO_URL},
+            {"label": "Join Discord Community", "url": DISCORD_INVITE_URL},
         ],
     }
     if start_ts is not None:
@@ -95,14 +150,15 @@ def _find_ipc_candidates() -> list[str]:
         for i in range(10):
             candidates.append(os.path.join(base, f"discord-ipc-{i}"))
             candidates.append(os.path.join(base, "app", "com.discordapp.Discord", f"discord-ipc-{i}"))
+            candidates.append(os.path.join(base, "app", "dev.vencord.Vesktop", f"discord-ipc-{i}"))
             candidates.append(os.path.join(base, "snap.discord", f"discord-ipc-{i}"))
     return candidates
 
 
 class DiscordRPCManager:
-    """Thread-safe non-blocking Discord Rich Presence manager."""
+    """Thread-safe non-blocking Discord Rich Presence manager with auto-reconnect heartbeat."""
 
-    def __init__(self, client_id: str = DEFAULT_DISCORD_CLIENT_ID, app_version: str = "2.3.0") -> None:
+    def __init__(self, client_id: str = DEFAULT_DISCORD_CLIENT_ID, app_version: str = "2.4.0") -> None:
         self.client_id = client_id
         self.app_version = app_version
         self._enabled = True
@@ -117,8 +173,36 @@ class DiscordRPCManager:
             "loader": "vanilla",
             "server": "",
             "username": "",
+            "mod_count": 0,
+            "preset": "",
+            "profile_name": "",
+            "download_label": "",
         }
         self._last_error = ""
+        self._stop_event = threading.Event()
+        self._heartbeat_thread: threading.Thread | None = None
+
+    def start_heartbeat(self, interval_sec: float = 15.0) -> None:
+        """Start background reconnect loop so Discord opened after launcher still receives presence."""
+        with self._lock:
+            if self._heartbeat_thread is not None and self._heartbeat_thread.is_alive():
+                return
+            self._stop_event.clear()
+
+            def _loop() -> None:
+                while not self._stop_event.wait(max(5.0, float(interval_sec))):
+                    with self._lock:
+                        should_retry = self._enabled and not self._connected
+                        st = dict(self._state)
+                    if should_retry:
+                        try:
+                            self.update_presence(**st)
+                        except Exception:
+                            pass
+
+            t = threading.Thread(target=_loop, daemon=True, name="obsidian-discord-rpc")
+            t.start()
+            self._heartbeat_thread = t
 
     def configure(self, *, enabled: bool = True, show_server: bool = True) -> None:
         with self._lock:
@@ -174,6 +258,10 @@ class DiscordRPCManager:
         server: str = "",
         username: str = "",
         reset_timer: bool = False,
+        mod_count: int = 0,
+        preset: str = "",
+        profile_name: str = "",
+        download_label: str = "",
     ) -> dict[str, Any]:
         with self._lock:
             if reset_timer:
@@ -184,6 +272,10 @@ class DiscordRPCManager:
                 "loader": loader,
                 "server": server,
                 "username": username,
+                "mod_count": int(mod_count or 0),
+                "preset": preset,
+                "profile_name": profile_name,
+                "download_label": download_label,
             }
             if not self._enabled:
                 return {"enabled": False, "connected": False}
@@ -197,6 +289,10 @@ class DiscordRPCManager:
                 show_server=self._show_server,
                 start_ts=self._start_ts,
                 app_version=self.app_version,
+                mod_count=int(mod_count or 0),
+                preset=preset,
+                profile_name=profile_name,
+                download_label=download_label,
             )
             payload = {
                 "cmd": "SET_ACTIVITY",
@@ -230,5 +326,6 @@ class DiscordRPCManager:
             }
 
     def close(self) -> None:
+        self._stop_event.set()
         with self._lock:
             self._close_conn_unlocked()

@@ -15,7 +15,7 @@ if [[ "${1:-}" == "--universal" ]]; then
   UNIVERSAL=1
   ARCH="universal2"
 fi
-VERSION="2.3.0"
+VERSION="2.4.0"
 APP_NAME="ObsidianClient.app"
 DMG_NAME="ObsidianClient-${VERSION}-macOS-${ARCH}.dmg"
 

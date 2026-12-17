@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Obsidian Client v2.3 — All-in-One Fast Setup, Compile, Test & Package Script
+# Obsidian Client v2.4 — All-in-One Fast Setup, Compile, Test & Package Script
 # 1. Installs system dependencies (Fedora/Debian/Ubuntu/Arch/openSUSE)
 # 2. Installs & configures Rust + Cargo (+ Windows GNU target)
 # 3. Sets up cached Python .venv + requirements + PyInstaller

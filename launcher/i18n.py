@@ -270,7 +270,19 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "shiftgui_disable_all": "Disable All",
         "shiftgui_chroma": "Global RGB",
         "shiftgui_shadow": "Text Shadow",
-        "shiftgui_snap": "Snap Grid"
+        "shiftgui_snap": "Snap Grid",
+        "ultra_perf_btn": "ULTRA-PERF",
+        "ultra_perf_title": "ULTRA-PERF Deep Hardware & Software Calibration",
+        "ultra_perf_subtitle": "Exhaustive per-component scan & zero-crash FPS optimization for your exact PC/Mac",
+        "ultra_perf_time_warn": "Heads up: Full deep calibration may take 10+ minutes depending on your hardware and internet speed. Please keep Obsidian Client open until finished.",
+        "ultra_perf_step_1": "Deep hardware scan: CPU cores & benchmark, GPU model/driver, RAM headroom & SSD/HDD speed",
+        "ultra_perf_step_2": "Software, Java runtime & mod conflict audit (quarantines known crash & FPS-cap mods)",
+        "ultra_perf_step_3": "Deterministic multi-factor solver for optimal JVM GC, RAM, Sodium & options.txt settings",
+        "ultra_perf_step_4": "Installs & verifies conflict-free FPS mods tailored strictly to your OS and GPU",
+        "ultra_perf_confirm": "Start ULTRA-PERF (+10 min)",
+        "ultra_perf_cancel": "Cancel",
+        "ultra_perf_disable": "Disable ULTRA-PERF",
+        "ultra_perf_recalibrate": "Re-Calibrate (+10 min)"
     },
     "ar": {
         "nav_content": "العوالم والباكات",
@@ -539,7 +551,19 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "shiftgui_disable_all": "تعطيل الكل",
         "shiftgui_chroma": "إضاءة RGB عامة",
         "shiftgui_shadow": "ظل النص",
-        "shiftgui_snap": "محاذاة الشبكة"
+        "shiftgui_snap": "محاذاة الشبكة",
+        "ultra_perf_btn": "ULTRA-PERF",
+        "ultra_perf_title": "وضع ULTRA-PERF للمعايرة الشاملة للهاردوير والسوفتوير",
+        "ultra_perf_subtitle": "فحص دقيق لكل قطعة وبرنامج في جهازك وضبط أقوى إعدادات ومودات FPS بدون أي كراش",
+        "ultra_perf_time_warn": "تنبيه مهم: هذه المعايرة العميقة قد تستغرق أكثر من 10 دقائق حسب مواصفات جهازك وسرعة الإنترنت. يُرجى ترك البرنامج مفتوحاً حتى تكتمل المعايرة بالكامل.",
+        "ultra_perf_step_1": "فحص عميق لكل قطع الجهاز: المعالج واختبار سرعته، كارت الشاشة وتعريفه، الرام المتاحة، وسرعة القرص",
+        "ultra_perf_step_2": "تدقيق النظام وإصدار الجافا وفحص المودات المتعارضة وتعطيل أي مود يسبب كراش أو قفل للفريمات",
+        "ultra_perf_step_3": "خوارزمية حسابية دقيقة لضبط الرام والـ JVM GC وإعدادات Sodium و options.txt بلا أخطاء",
+        "ultra_perf_step_4": "تثبيت وتفعيل أقوى مودات الفريمات المتوافقة مع نظامك وكارت شاشتك فقط",
+        "ultra_perf_confirm": "تأكيد وتفعيل (+10 دقائق)",
+        "ultra_perf_cancel": "إلغاء",
+        "ultra_perf_disable": "إيقاف ULTRA-PERF",
+        "ultra_perf_recalibrate": "إعادة المعايرة (+10 دقائق)"
     }
 }
 

@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Cross-platform PyInstaller spec for Obsidian Client v2.3 (Windows .exe & Linux AppImage binary)."""
+"""Cross-platform PyInstaller spec for Obsidian Client v2.4 (Windows .exe & Linux AppImage binary)."""
 
 import sys
 from pathlib import Path
@@ -205,8 +205,8 @@ if is_mac:
         info_plist={
             "CFBundleName": "Obsidian Client",
             "CFBundleDisplayName": "Obsidian Client",
-            "CFBundleShortVersionString": "2.3.0",
-            "CFBundleVersion": "2.3.0",
+            "CFBundleShortVersionString": "2.4.0",
+            "CFBundleVersion": "2.4.0",
             "CFBundleIconFile": "obsidian.icns",
             "NSHighResolutionCapable": True,
             "NSSupportsAutomaticGraphicsSwitching": False,

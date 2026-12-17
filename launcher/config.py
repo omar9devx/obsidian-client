@@ -273,9 +273,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "optimization": {
         "jvm_preset": "obsidian_ultra",  # 'obsidian_ultra', 'aikar', 'zgc', 'fps', 'extreme_fps', 'custom'
-        "process_priority": "high",      # 'normal', 'high'
+        "process_priority": "normal",    # 'normal', 'high'
         "parallel_downloads": 12,        # 2..16 concurrent workers
         "auto_tune_options": True,       # Apply safe FPS-oriented game defaults on launch.
+        "fast_gc_check_on_launch": True, # Fast small-heap GC check on every launch (fallback: obsidian_cloor).
+        "disable_vsync": True,           # Allow disabling VSync in Linux GPU/WM env vars.
+        "mute_minecraft_music": True,    # Mute menu/background music in options.txt on launch.
+        "ultra_perf_enabled": False,
+        "ultra_perf_report": {},
         "native_gui": False,            # Reserved; release builds force Shift GUI off.
         "linux_gamemode": True,          # Auto-use Feral GameMode (gamemoderun) on Linux when installed
         "linux_mangohud": False,         # Optional MangoHud FPS overlay on Linux
@@ -347,12 +352,12 @@ def _normalize_config(data: dict[str, Any]) -> dict[str, Any]:
     opt = data.get("optimization")
     if not isinstance(opt, dict):
         opt = data["optimization"] = copy.deepcopy(DEFAULT_CONFIG["optimization"])
-    valid_presets = ("hyperdrive", "obsidian_ultra", "aikar", "zgc", "fps", "extreme_fps", "custom")
+    valid_presets = ("hyperdrive", "obsidian_ultra", "obsidian_cloor", "obsidian_lokey", "obsidian_mini", "obsidian_lite", "aikar", "zgc", "fps", "extreme_fps", "custom")
     if opt.get("jvm_preset") not in valid_presets:
         opt["jvm_preset"] = "obsidian_ultra"
     opt["parallel_downloads"] = max(2, min(16, as_int(opt.get("parallel_downloads"), 12)))
     if opt.get("process_priority") not in ("normal", "high"):
-        opt["process_priority"] = "high"
+        opt["process_priority"] = "normal"
     if opt.get("linux_display_backend") not in ("auto", "x11", "wayland"):
         opt["linux_display_backend"] = "auto"
 
@@ -399,12 +404,49 @@ class ConfigStore:
                 import uuid
                 backup = self._path.with_name(self._path.name + "." + uuid.uuid4().hex + ".bak")
             self._path.replace(backup)
+            good_path = self._path.with_suffix(".json.good")
+            if good_path.exists():
+                try:
+                    good_raw = json.loads(good_path.read_text(encoding="utf-8"))
+                    if isinstance(good_raw, dict):
+                        recovered = self._transform_secrets(_normalize_config(_deep_merge(DEFAULT_CONFIG, good_raw)), protect=False)
+                        self._apply_env_keys(recovered)
+                        self._write_atomic(recovered)
+                        return recovered
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                    pass
             data = _normalize_config(copy.deepcopy(DEFAULT_CONFIG))
             self._apply_env_keys(data)
-            self._write_atomic(data)
             return data
         merged = self._transform_secrets(_normalize_config(_deep_merge(DEFAULT_CONFIG, raw)), protect=False)
         self._apply_env_keys(merged)
+        # Auto-migrate legacy insecure file permissions (Unix) or plaintext secrets (Windows)
+        needs_migration = False
+        try:
+            if os.name != "nt":
+                mode = self._path.stat().st_mode & 0o777
+                if mode & 0o077:
+                    needs_migration = True
+            else:
+                for acc in (raw.get("accounts") or []):
+                    if isinstance(acc, dict):
+                        for k in ("access_token", "refresh_token"):
+                            v = acc.get(k)
+                            if isinstance(v, str) and v and not v.startswith("dpapi:"):
+                                needs_migration = True
+                api_keys = raw.get("api_keys")
+                if isinstance(api_keys, dict):
+                    for k in ("curseforge_api_key", "modrinth_api_key"):
+                        v = api_keys.get(k)
+                        if isinstance(v, str) and v and not v.startswith("dpapi:"):
+                            needs_migration = True
+        except OSError:
+            pass
+        if needs_migration:
+            try:
+                self._write_atomic(merged)
+            except Exception:
+                pass
         return merged
 
     def _apply_env_keys(self, data: dict[str, Any]) -> None:
@@ -453,9 +495,9 @@ class ConfigStore:
                     return "dpapi:" + base64.b64encode(enc).decode("ascii")
                 finally:
                     ctypes.windll.kernel32.LocalFree(blob_out.pbData)
-        except Exception:
-            pass
-        return plaintext
+        except Exception as exc:
+            raise RuntimeError(f"Windows DPAPI CryptProtectData failed: {exc}") from exc
+        raise RuntimeError("Windows DPAPI CryptProtectData returned FALSE; refusing to save secret in plaintext.")
 
     @staticmethod
     def _dpapi_unprotect(ciphertext: str) -> str:
@@ -484,7 +526,7 @@ class ConfigStore:
                     ctypes.windll.kernel32.LocalFree(blob_out.pbData)
         except Exception:
             pass
-        return ciphertext
+        return ""
 
     def _transform_secrets(self, data: dict[str, Any], protect: bool) -> dict[str, Any]:
         fn = self._dpapi_protect if protect else self._dpapi_unprotect
@@ -520,6 +562,19 @@ class ConfigStore:
                 except OSError:
                     pass
             os.replace(tmp_path, self._path)
+            # Maintain a last-known-good mirror for automatic crash/power-loss recovery
+            try:
+                good_path = self._path.with_suffix(".json.good")
+                good_tmp = self._path.with_suffix(".json.good.tmp")
+                good_tmp.write_text(self._path.read_text(encoding="utf-8"), encoding="utf-8")
+                if os.name != "nt":
+                    try:
+                        os.chmod(good_tmp, 0o600)
+                    except OSError:
+                        pass
+                os.replace(good_tmp, good_path)
+            except OSError:
+                pass
         finally:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)

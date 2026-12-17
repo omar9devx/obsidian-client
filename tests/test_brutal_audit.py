@@ -1,4 +1,4 @@
-"""Brutal Adversarial, Concurrency, Security & Static-Runtime Audit Suite for Obsidian Client v2.3.
+"""Brutal Adversarial, Concurrency, Security & Static-Runtime Audit Suite for Obsidian Client v2.4.
 
 Designed to catch real, high-severity bugs:
 - JS <-> Python API arity mismatches & orphaned backend events
@@ -558,11 +558,11 @@ class TestBrutalJVMAndRuntimeInvariants(unittest.TestCase):
     def test_updater_semver_edge_cases(self) -> None:
         from launcher.updater import parse_semver
 
-        self.assertGreater(parse_semver("2.3.1"), parse_semver("2.3.0"))
-        self.assertGreater(parse_semver("2.10.0"), parse_semver("2.3.0"))
-        self.assertGreater(parse_semver("v3.0.0"), parse_semver("2.3.0"))
-        self.assertEqual(parse_semver("2.3.0"), parse_semver("v2.3.0"))
-        self.assertEqual(parse_semver("v2.3.0-beta.1"), (2, 3, 0))
+        self.assertGreater(parse_semver("2.4.1"), parse_semver("2.4.0"))
+        self.assertGreater(parse_semver("2.10.0"), parse_semver("2.4.0"))
+        self.assertGreater(parse_semver("v3.0.0"), parse_semver("2.4.0"))
+        self.assertEqual(parse_semver("2.4.0"), parse_semver("v2.4.0"))
+        self.assertEqual(parse_semver("v2.4.0-beta.1"), (2, 4, 0))
         self.assertEqual(parse_semver("invalid"), (0, 0, 0))
 
     def test_crash_doctor_diagnoses_real_crashes(self) -> None:

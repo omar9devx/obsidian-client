@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Obsidian Client v2.3 — Portable Linux AppImage Builder (x86_64 & aarch64)
+# Obsidian Client v2.4 — Portable Linux AppImage Builder (x86_64 & aarch64)
 # Produces: dist/ObsidianClient-<arch>.AppImage
 # ==============================================================================
 set -euo pipefail
@@ -17,7 +17,7 @@ else
   APPIMAGETOOL_ARCH="$ARCH"
 fi
 
-echo "🔨 Building Obsidian Client v2.3 Linux AppImage for ${APPIMAGETOOL_ARCH}..."
+echo "🔨 Building Obsidian Client v2.4 Linux AppImage for ${APPIMAGETOOL_ARCH}..."
 
 # 1. Ensure venv + PyInstaller (cached via requirements.txt sha256 stamp for fast rebuilds)
 if [ ! -f ".venv/bin/activate" ]; then

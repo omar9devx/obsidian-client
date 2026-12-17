@@ -9,7 +9,7 @@ fn http_get_json(url: &str, timeout_ms: u64) -> Result<Value, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_millis(timeout_ms.min(8000)))
         .timeout_read(Duration::from_millis(timeout_ms))
-        .user_agent("ObsidianClient/2.3.0 (Rust Native Core)")
+        .user_agent("ObsidianClient/2.4.0 (Rust Native Core)")
         .build();
     let resp = agent
         .get(url)

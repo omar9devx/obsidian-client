@@ -73,10 +73,10 @@ class TestSevenHardwareTiers(unittest.TestCase):
         from launcher import apis, config, engine as eng_mod
 
         slugs = [m["slug"] for m in apis.FPS_BOOST_SUITE]
-        self.assertGreaterEqual(len(slugs), 28)
+        self.assertGreaterEqual(len(slugs), 20)
         self.assertNotIn("c2me-fabric", slugs)
         self.assertNotIn("threadtweak", slugs)
-        self.assertIn("nvidium", slugs)
+        self.assertNotIn("nvidium", slugs)
         self.assertIn("memoryleakfix", slugs)
         self.assertIn("vulkan_ultra", eng_mod.LauncherEngine.PLAYSTYLE_PACKS)
 

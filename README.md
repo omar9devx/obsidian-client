@@ -1,12 +1,12 @@
-# Obsidian Client v2.3
+# Obsidian Client v2.4
 
 An open-source (MIT) Minecraft Java launcher focused on FPS optimization, modular Rust native acceleration (`obsidian-core`), profile/mod/world management, and hardware-aware tuning.
 
-> **Release Policy:** Shift GUI and its internal Java agent are **disabled and locked** in this v2.3 FPS release (excluded from packaging, CLI, and UI bootstrap).
+> **Release Policy:** Shift GUI and its internal Java agent are **disabled and locked** in this v2.4 FPS release (excluded from packaging, CLI, and UI bootstrap).
 
 ## Linux
 
-1. Extract the archive and enter the `ObsidianClient-v2.3` folder.
+1. Extract the archive and enter the `ObsidianClient-v2.4` folder.
 2. Run `bash START-HERE.sh`. On first run it installs required system/Python dependencies and starts the launcher.
 3. To build a Linux AppImage, install `appimagetool` (or set `APPIMAGETOOL_SHA256`) and run `bash build_appimage.sh`. Note: the AppImage relies on system GTK3/WebKitGTK libraries on the target Linux desktop.
 

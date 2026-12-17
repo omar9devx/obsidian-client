@@ -35,6 +35,7 @@ from .auth import AuthManager
 from .config import CACHE_DIR, DEFAULT_SYSTEM_RAM_MB, INSTANCES_DIR, MINECRAFT_DIR, ConfigStore, FEATURED_CRACKED_SERVERS, PARTNER_SERVERS
 from .java_manager import JavaManager, recommend_java_major
 from .crash_doctor import analyze_crash_log, ping_servers_batch
+from .discord_rpc import parse_server_from_log_line
 from .download_manager import DownloadCancelledError, DownloadManager
 from .game_installer import GameInstaller
 from .rust_bridge import get_rust_core_status, rust_archive_dir, rust_clean_cache, rust_dedup_mods, rust_dir_stats, rust_fetch_json, rust_hash_batch, rust_hash_file, rust_parse_servers_dat, rust_ping_servers, rust_prune_backups, rust_safe_extract_zip, rust_scan_instances, rust_scan_mods, rust_scan_packs, rust_scan_screenshots, rust_scan_worlds, rust_search_logs, rust_verify_dir, rust_verify_files
@@ -45,6 +46,7 @@ from .validators import validate_english_name, validate_server_address
 from launcher.fps_optimizer import (  # noqa: F401 — modular FPS engine re-exports
     AIKAR_FLAGS,
     FPS_FLAGS,
+    OBSIDIAN_MUTE_MUSIC_MOD,
     OBSIDIAN_MUTE_MUSIC_PACK,
     _backup_options_file,
     _dedupe_flags,
@@ -57,11 +59,16 @@ from launcher.fps_optimizer import (  # noqa: F401 — modular FPS engine re-exp
     compute_chunk_builder_threads,
     configure_macos_launch_env,
     configure_windows_gpu_and_fullscreen,
+    apply_graphics_api_preference,
+    check_renderer_mod_status,
+    ensure_baseline_fps_options,
     ensure_high_fps_options,
     ensure_linux_mouse_fix,
     ensure_music_muted_lock,
     fix_fullscreen_fps_cap,
     get_fps_optimization_summary,
+    probe_java_runtime,
+    validate_and_filter_jvm_flags,
     restore_options_backup,
     tune_performance_mod_configs,
 )
@@ -81,6 +88,39 @@ def _sanitize_log_line(line: str) -> str:
     if home_str and len(home_str) > 3:
         masked = masked.replace(home_str, "~")
     return masked
+
+
+def _has_borderless_mod(mods_dir: Path) -> bool:
+    """Return True if a borderless-fullscreen mod (Borderless Mining or Cubes Without Borders) is installed."""
+    if is_macos() or not mods_dir.is_dir():
+        return False
+    tokens = ("borderless", "cubes-without-borders", "cubeswithoutborders")
+    return any(
+        any(tok in p.name.lower().replace("_", "-") for tok in tokens)
+        for p in mods_dir.glob("*.jar")
+    )
+
+
+def _quarantine_unstable_fps_mods(mods_dir: Path) -> list[str]:
+    """Disable legacy v2.3 mods known to cause crashes, mixin conflicts, or 20/60 FPS locks."""
+    if not mods_dir.is_dir():
+        return []
+    bad_prefixes = ("exordium", "nvidium", "cull-leaves", "cullleaves", "dynamic-fps", "dynamicfps", "fpsreducer", "fps-reducer", "adaptive-vsync")
+    if is_macos():
+        bad_prefixes = (*bad_prefixes, "cubes-without-borders", "cubeswithoutborders")
+    disabled: list[str] = []
+    for jar in sorted(mods_dir.glob("*.jar")):
+        low = jar.name.lower()
+        if any(low.startswith(pref) or f"-{pref}" in low for pref in bad_prefixes):
+            target = jar.with_name(jar.name + ".disabled")
+            try:
+                if target.exists():
+                    target.unlink()
+                jar.rename(target)
+                disabled.append(jar.name)
+            except OSError:
+                continue
+    return disabled
 
 
 def _quarantine_encrypting_hang_mods(mods_dir: Path) -> list[str]:
@@ -303,7 +343,12 @@ INTERNAL_MOD_ASSET = Path(__file__).resolve().parent / "assets" / INTERNAL_MOD_F
 
 def _is_internal_obsidian_mod(filename: str) -> bool:
     low = (filename or "").strip().lower()
-    return low in (INTERNAL_MOD_FILENAME, f"{INTERNAL_MOD_FILENAME}.disabled")
+    return low in (
+        INTERNAL_MOD_FILENAME,
+        f"{INTERNAL_MOD_FILENAME}.disabled",
+        OBSIDIAN_MUTE_MUSIC_MOD,
+        f"{OBSIDIAN_MUTE_MUSIC_MOD}.disabled",
+    )
 
 
 def supports_obsidian_internal_mod(mc_version: str, loader: str) -> bool:
@@ -570,8 +615,11 @@ class LauncherEngine:
         self._emit("log", {"message": message, "level": level, "ts": time.strftime("%H:%M:%S")})
 
     def _progress(self, stage: str, current: int, total: int, task_id: str = "") -> None:
+        emit = getattr(self, "_emit", None)
+        if not callable(emit):
+            return
         pct = int((current / total) * 100) if total > 0 else 0
-        self._emit(
+        emit(
             "progress",
             {"stage": stage, "current": current, "total": total, "percent": min(100, max(0, pct)), "task_id": task_id},
         )
@@ -1458,7 +1506,7 @@ class LauncherEngine:
             ],
         },
         "vulkan_ultra": {
-            "title": "Vulkan Hyper-FPS Pack (Beats OpenGL)",
+            "title": "Vulkan Performance Pack",
             "jvm_preset": "zgc",
             "lite_ui": False,
             "options": {
@@ -1593,7 +1641,7 @@ class LauncherEngine:
         }
 
     # --- 1-Click FPS Boost Mod Suite Installer (Sodium + Lithium + FerriteCore + EntityCulling + ImmediatelyFast + ModernFix) ---
-    def install_fps_boost_suite(self, mc_version: str = "", loader: str = "") -> dict[str, Any]:
+    def install_fps_boost_suite(self, mc_version: str = "", loader: str = "", mode: str = "full") -> dict[str, Any]:
         """Auto-install the curated open-source FPS Boost mod suite from Modrinth in parallel."""
         inst = self.get_active_instance()
         target_mc = (mc_version or inst.get("mc_version") or self._config.get("last_version") or "1.21.4").strip()
@@ -1629,10 +1677,17 @@ class LauncherEngine:
         resolved: list[tuple[dict[str, str], dict[str, Any], Path]] = []
         from .hardware_tuner import detect_gpu_info
         _gpu_vendor = detect_gpu_info().get("vendor", "unknown")
+        _cpu_cores = os.cpu_count() or 4
+        _mode = (mode or "full").strip().lower()
         active_suite = [
             s for s in FPS_BOOST_SUITE
-            if not s.get("gpu_vendor") or s.get("gpu_vendor") == _gpu_vendor
+            if (not s.get("gpu_vendor") or s.get("gpu_vendor") == _gpu_vendor)
+            and not (is_macos() and s.get("skip_os") == "macos")
+            and int(s.get("min_cores") or 0) <= _cpu_cores
+            and (_mode != "core" or s.get("tier") == "core")
         ]
+        seen_project_ids: set[str] = set()
+        seen_filenames: set[str] = set()
         with ThreadPoolExecutor(max_workers=min(workers, max(1, len(active_suite)))) as pool:
             for spec, info in pool.map(_resolve_one, active_suite):
                 if not info:
@@ -1641,7 +1696,37 @@ class LauncherEngine:
                 else:
                     dest = mods_dir / Path(info["filename"]).name
                     resolved.append((spec, info, dest))
+                    if info.get("project_id"):
+                        seen_project_ids.add(str(info["project_id"]))
+                    seen_filenames.add(dest.name.lower())
 
+        # Resolve required Modrinth dependencies (e.g. Fabric API / Cloth Config / Architectury)
+        pending_deps: list[dict[str, Any]] = []
+        for _, info, _ in list(resolved):
+            for dep in (info.get("dependencies") or []):
+                if isinstance(dep, dict) and dep.get("dependency_type") == "required":
+                    dep_pid = str(dep.get("project_id") or "").strip()
+                    dep_vid = str(dep.get("version_id") or "").strip()
+                    if dep_pid and dep_pid not in seen_project_ids:
+                        seen_project_ids.add(dep_pid)
+                        pending_deps.append({"project_id": dep_pid, "version_id": dep_vid})
+
+        for dep in pending_deps:
+            dep_info = None
+            if dep["version_id"]:
+                dep_info = resolve_modrinth_version_file(dep["version_id"], target_mc, target_loader, api_key=mr_key)
+            if not dep_info and dep["project_id"]:
+                dep_info = resolve_modrinth_latest_file(dep["project_id"], target_mc, target_loader, api_key=mr_key)
+                if not dep_info and target_loader == "quilt":
+                    dep_info = resolve_modrinth_latest_file(dep["project_id"], target_mc, "fabric", api_key=mr_key)
+            if dep_info and dep_info.get("filename"):
+                dep_dest = mods_dir / Path(dep_info["filename"]).name
+                if dep_dest.name.lower() not in seen_filenames:
+                    seen_filenames.add(dep_dest.name.lower())
+                    dep_spec = {"slug": dep["project_id"], "name": f"Dependency ({dep_info.get('name') or dep['project_id']})"}
+                    resolved.append((dep_spec, dep_info, dep_dest))
+
+        failed: list[str] = []
         if resolved:
             dl_task_id = self.downloads.create_task(
                 f"Obsidian FPS Suite ({len(resolved)} mods)",
@@ -1692,14 +1777,18 @@ class LauncherEngine:
                     self._log(f"FPS Boost: installed {spec['name']} ({dest.name})", "success")
                 else:
                     skipped.append(spec["name"])
-                    self._log(f"FPS Boost: skipped {spec['name']} (missing or invalid file)", "warn")
+                    failed.append(spec["name"])
+                    self._log(f"FPS Boost: failed {spec['name']} (missing or invalid file)", "warn")
 
-        self._progress("Complete" if not skipped else "Complete with skipped mods", 100, 100)
+        ok = bool(installed) and not failed
+        self._progress("Complete" if (ok and not skipped) else "Complete with warnings", 100, 100)
         return {
+            "ok": ok,
             "mc_version": target_mc,
             "loader": target_loader,
             "installed": installed,
             "skipped": skipped,
+            "failed": failed,
             "mods_dir": str(mods_dir),
         }
 
@@ -2301,6 +2390,7 @@ class LauncherEngine:
         server_address: str = "",
     ) -> dict[str, Any]:
         """Resolve version, Java, credentials, Quick-Join server, and optimized JVM args."""
+        self._progress("Checking Minecraft files & loader...", 20, 100)
         creds = self._auth.get_launch_credentials()
         inst = self.get_active_instance()
 
@@ -2332,40 +2422,104 @@ class LauncherEngine:
             game_dir = MINECRAFT_DIR
             launch_version = self.install_vanilla_or_loader(target_mc, target_loader)
 
+        self._progress(f"Checking Java runtime for {target_mc}...", 38, 100)
         java_exe, java_major = self._java.resolve_java_for_launch(target_mc)
         ram_mb = int(self._config.get("java.ram_mb", 4096))
         min_ram_mb = min(ram_mb, int(self._config.get("java.min_ram_mb", 1024)))
         preset = self._config.get("optimization.jvm_preset", "obsidian_ultra")
         custom_jvm = self._config.get("java.jvm_args", "")
-        jvm_args = build_optimized_jvm_args(preset, java_major, min_ram_mb, ram_mb, custom_jvm, mc_version=target_mc)
+        # Probe actual Java binary version & empirically filter any JVM flag unsupported by this JDK
+        _java_probe = probe_java_runtime(java_exe)
+        effective_java_major = int(_java_probe.get("actual_major") or java_major)
+        self._progress("Tuning JVM & GC preset...", 55, 100)
+        if preset != "custom" and bool(self._config.get("optimization.fast_gc_check_on_launch", True)):
+            try:
+                from .ultra_perf import quick_pick_best_jvm_preset
+                _fast_gc = quick_pick_best_jvm_preset(
+                    java_exe=java_exe,
+                    max_ram_mb=ram_mb,
+                    mc_version=target_mc,
+                    fallback_preset="obsidian_cloor",
+                )
+                preset = str(_fast_gc.get("selected_preset") or "obsidian_cloor")
+                if _fast_gc.get("winner"):
+                    _w = _fast_gc["winner"]
+                    self._log(
+                        f"Fast GC check ({_fast_gc.get('duration_s', 0)}s) picked '{preset}' "
+                        f"({int(_w.get('ops_per_sec', 0))} ops/s, max {_w.get('max_pause_ms', 0)}ms)",
+                        "info",
+                    )
+                else:
+                    self._log(f"Fast GC check fell back to '{preset}'", "info")
+            except Exception:
+                preset = "obsidian_cloor"
+        jvm_args = build_optimized_jvm_args(preset, effective_java_major, min_ram_mb, ram_mb, custom_jvm, mc_version=target_mc)
+        if _java_probe.get("available"):
+            _val = validate_and_filter_jvm_flags(java_exe, jvm_args)
+            if _val.get("verified") and _val.get("valid_flags"):
+                jvm_args = _val["valid_flags"]
+                if _val.get("rejected_flags"):
+                    rej_names = ", ".join(r["flag"] for r in _val["rejected_flags"][:6])
+                    self._log(f"Filtered unsupported JVM flag(s) for Java {effective_java_major}: {rej_names}", "warn")
         # RELEASE POLICY: keep Shift GUI dormant; ignore all legacy activation settings.
         native_gui = False
         internal_mod_state = {"active": False, "supported": False}
 
+        self._progress("Applying performance & display settings...", 74, 100)
         auto_tune = bool(self._config.get("optimization.auto_tune_options", False))
         if auto_tune:
             from launcher.hardware_tuner import detect_gpu_info
             _gpu = detect_gpu_info()
-            opt_res = apply_safe_game_optimizations(game_dir, extreme=(preset == "extreme_fps"), force_update=False)
+            _ultra_active = bool(self._config.get("optimization.ultra_perf_enabled", False))
+            _extreme_mode = (preset == "extreme_fps") or _ultra_active
+            opt_res = apply_safe_game_optimizations(game_dir, extreme=_extreme_mode, force_update=False)
             if opt_res.get("created"):
-                ensure_high_fps_options(game_dir, low_end=(preset == "extreme_fps"))
+                ensure_high_fps_options(game_dir, low_end=_extreme_mode)
+            else:
+                ensure_baseline_fps_options(
+                    game_dir,
+                    disable_vsync=bool(self._config.get("optimization.disable_vsync", True)),
+                )
             tune_performance_mod_configs(
                 game_dir,
                 overwrite=False,
                 gpu_vendor=str(_gpu.get("vendor") or ""),
                 gpu_class=str(_gpu.get("gpu_class") or ""),
                 only_installed=True,
+                extreme=_extreme_mode,
             )
+            _gfx_api = apply_graphics_api_preference(game_dir, target_mc, _gpu, force_update=False)
+            if _gfx_api.get("preference"):
+                self._log(f"MC {target_mc} Graphics API preference: {_gfx_api['preference']}", "info")
+            _rend = check_renderer_mod_status(Path(game_dir) / "mods", mc_version=target_mc, loader=loader)
+            if _rend.get("warning"):
+                self._log(_rend["warning"], "warn")
         if self._skins:
             try:
                 self._skins.sync_offline_resource_pack(game_dir)
             except Exception as exc:
                 self._log(f"Offline skin resource pack skipped: {exc}", "warn")
-        try:
-            ensure_music_muted_lock(game_dir, mc_version=target_mc)
-        except Exception as exc:
-            self._log(f"Music mute lock skipped: {exc}", "warn")
+        if auto_tune and is_linux():
+            try:
+                ensure_linux_mouse_fix(game_dir)
+            except Exception as exc:
+                self._log(f"Linux mouse fix skipped: {exc}", "warn")
+        if bool(self._config.get("optimization.mute_minecraft_music", True)):
+            try:
+                ensure_music_muted_lock(game_dir, mc_version=target_mc, loader=loader)
+            except Exception as exc:
+                self._log(f"Music mute lock skipped: {exc}", "warn")
         disabled_net_mods = _quarantine_encrypting_hang_mods(Path(game_dir) / "mods")
+        disabled_unstable_mods = (
+            _quarantine_unstable_fps_mods(Path(game_dir) / "mods")
+            if bool(self._config.get("optimization.quarantine_fps_mods", False))
+            else []
+        )
+        if disabled_unstable_mods:
+            self._log(
+                f"Disabled crash/FPS-cap mod(s) for stability: {', '.join(disabled_unstable_mods)}",
+                "warn",
+            )
         if disabled_net_mods:
             self._log(
                 f"Disabled incompatible network mod(s) to prevent Encrypting hang: {', '.join(disabled_net_mods)}",
@@ -2375,10 +2529,15 @@ class LauncherEngine:
         game_cfg = self._config.get("game", {})
         use_borderless = bool(game_cfg.get("borderless_fullscreen", False))
         mods_dir = Path(game_dir) / "mods"
-        has_borderless_mod = mods_dir.is_dir() and any(
-            "borderless" in p.name.lower() for p in mods_dir.glob("*.jar")
-        )
-        effective_borderless = bool(game_cfg.get("fullscreen")) and use_borderless and has_borderless_mod
+        has_borderless_mod = _has_borderless_mod(mods_dir)
+        if has_borderless_mod:
+            try:
+                from .fps_optimizer import ensure_borderless_fullscreen_config
+                ensure_borderless_fullscreen_config(game_dir)
+            except Exception:
+                pass
+        # On Linux, Wayland/X11 Direct Scanout caps Exclusive Fullscreen at 60Hz; prefer CWB windowed-fullscreen whenever CWB is installed
+        effective_borderless = bool(game_cfg.get("fullscreen")) and has_borderless_mod and (use_borderless or is_linux())
         exclusive_fullscreen = bool(game_cfg.get("fullscreen")) and not effective_borderless
         options = {
             "username": creds["username"],
@@ -2388,7 +2547,7 @@ class LauncherEngine:
             "executablePath": java_exe,
             "jvmArguments": jvm_args,
             "launcherName": "vanilla",
-            "launcherVersion": "2.3.0",
+            "launcherVersion": "2.4.0",
             "gameDirectory": str(game_dir),
         }
         # Avoid passing --width/--height alongside --fullscreen (which forces 60Hz fallback modes in GLFW)
@@ -2397,6 +2556,7 @@ class LauncherEngine:
             options["resolutionWidth"] = str(game_cfg.get("width", 1280))
             options["resolutionHeight"] = str(game_cfg.get("height", 720))
 
+        self._progress("Building launch command...", 88, 100)
         try:
             cmd = _mll().command.get_minecraft_command(launch_version, MINECRAFT_DIR, options)
         except Exception as exc:
@@ -2404,15 +2564,11 @@ class LauncherEngine:
             launch_version = self.install_vanilla_or_loader(target_mc, target_loader, force=True)
             cmd = _mll().command.get_minecraft_command(launch_version, MINECRAFT_DIR, options)
         if game_cfg.get("fullscreen"):
-            use_borderless = bool(game_cfg.get("borderless_fullscreen", False))
-            mods_dir = Path(game_dir) / "mods"
-            has_borderless_mod = mods_dir.is_dir() and any(
-                "borderless" in p.name.lower() for p in mods_dir.glob("*.jar")
-            )
-            effective_borderless = use_borderless and has_borderless_mod
             if auto_tune:
-                fix_fullscreen_fps_cap(game_dir, borderless=effective_borderless)
-            if not effective_borderless:
+                fix_fullscreen_fps_cap(game_dir, borderless=effective_borderless, force_uncap=False)
+            if effective_borderless:
+                cmd.append("--windowed" if is_linux() else "--borderless")
+            else:
                 cmd.append("--fullscreen")
         elif auto_tune:
             fix_fullscreen_fps_cap(game_dir, borderless=False)
@@ -2475,7 +2631,7 @@ class LauncherEngine:
         except Exception:
             pass
         plan = self.build_launch_command(mc_version, loader, server_address=server_address)
-        high_prio = self._config.get("optimization.process_priority", "high") == "high"
+        high_prio = self._config.get("optimization.process_priority", "normal") == "high"
 
         final_cmd, launch_env, linux_boosts = build_linux_launch_env_and_cmd(
             plan["cmd"],
@@ -2483,6 +2639,7 @@ class LauncherEngine:
             use_mangohud=bool(self._config.get("optimization.linux_mangohud", False)),
             use_discrete_gpu=bool(self._config.get("optimization.linux_discrete_gpu", True)),
             display_backend=str(self._config.get("optimization.linux_display_backend", "auto") or "auto"),
+            disable_vsync=bool(self._config.get("optimization.disable_vsync", True)),
         )
 
         srv_note = f", Server: {plan['server']}" if plan["server"] else ""
@@ -2547,6 +2704,11 @@ class LauncherEngine:
                 if proc.stdout is not None:
                     for line in proc.stdout:
                         clean = line.rstrip()
+                        ev_kind, ev_srv = parse_server_from_log_line(clean)
+                        if ev_kind == "join" and ev_srv:
+                            self._emit("game_server_changed", {"server": ev_srv})
+                        elif ev_kind == "leave":
+                            self._emit("game_server_changed", {"server": ""})
                         if clean:
                             safe_line = _sanitize_log_line(clean)
                             recent_lines.append(safe_line)
@@ -2889,6 +3051,20 @@ class LauncherEngine:
         proc = getattr(self, "_active_process", None)
         if proc is not None and proc.poll() is None:
             raise RuntimeError(f"Close Minecraft before {action}.")
+        try:
+            import psutil
+            game_dir_str = str(self._active_game_dir().resolve()).lower()
+            for p in psutil.process_iter(["name", "cmdline"]):
+                pname = str(p.info.get("name") or "").lower()
+                if pname not in ("java", "javaw", "java.exe", "javaw.exe"):
+                    continue
+                cmdline = " ".join(str(a) for a in (p.info.get("cmdline") or [])).lower()
+                if game_dir_str in cmdline or "net.minecraft.client.main.main" in cmdline or "net.fabricmc.loader" in cmdline:
+                    raise RuntimeError(f"Close Minecraft before {action}.")
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
 
     def backup_world(self, world_name: str) -> dict[str, Any]:
         self._require_game_closed("backing up a world")
@@ -2958,8 +3134,15 @@ class LauncherEngine:
         with tempfile.TemporaryDirectory(prefix=".obsidian-world-", dir=saves_dir) as staging:
             stage = Path(staging) / "world"
             stage.mkdir()
+            max_world_bytes = 2 * 1024 * 1024 * 1024  # 2 GiB uncompressed safety cap
+            max_world_files = 50_000
+            total_extracted = 0
+            file_count = 0
             with zipfile.ZipFile(src, "r") as zf:
-                for member in zf.infolist():
+                infos = zf.infolist()
+                if len(infos) > max_world_files:
+                    raise ValueError(f"World archive exceeds maximum allowed entry count ({max_world_files}).")
+                for member in infos:
                     name = member.filename.replace("\\", "/")
                     parts = PurePosixPath(name).parts
                     if not parts or name.startswith("/") or ".." in parts or ":" in parts[0]:
@@ -2972,9 +3155,19 @@ class LauncherEngine:
                     if member.is_dir():
                         out.mkdir(parents=True, exist_ok=True)
                     else:
+                        file_count += 1
+                        if file_count > max_world_files:
+                            raise ValueError(f"World archive exceeds maximum allowed file count ({max_world_files}).")
                         out.parent.mkdir(parents=True, exist_ok=True)
                         with zf.open(member) as mf, out.open("wb") as of:
-                            shutil.copyfileobj(mf, of, length=1024 * 1024)
+                            while True:
+                                chunk = mf.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                total_extracted += len(chunk)
+                                if total_extracted > max_world_bytes:
+                                    raise ValueError("World archive exceeds maximum uncompressed size limit (2 GB).")
+                                of.write(chunk)
             children = [c for c in stage.iterdir() if c.name not in ("__MACOSX", ".DS_Store")]
             world_root = stage
             if len(children) == 1 and children[0].is_dir() and (children[0] / "level.dat").is_file():
@@ -3463,12 +3656,17 @@ StartupWMClass=Obsidian Client
         gpu = prof.get("gpu") or {}
         if apply_to_disk:
             self._config.update({
-                "ram_mb": safe_ram,
-                "min_ram_mb": min_ram,
-                "jvm_preset": jvm_preset,
-                "lite_ui": bool(prof.get("lite_ui", False)),
-                "parallel_downloads": int(prof.get("parallel_downloads", 8)),
-                "hardware_tier": str(prof.get("detected_tier", "medium")),
+                "java": {
+                    "ram_mb": safe_ram,
+                    "min_ram_mb": min_ram,
+                },
+                "optimization": {
+                    "jvm_preset": jvm_preset,
+                    "process_priority": str(prof.get("process_priority", "normal")),
+                    "lite_ui": bool(prof.get("lite_ui", False)),
+                    "parallel_downloads": int(prof.get("parallel_downloads", 8)),
+                    "hardware_tier": str(prof.get("detected_tier", "medium")),
+                },
             })
             game_dir = self._active_game_dir()
             apply_safe_game_optimizations(

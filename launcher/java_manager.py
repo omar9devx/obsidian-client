@@ -463,3 +463,17 @@ class JavaManager:
         # Install the required version instead of returning a known-bad Java.
         installed = self.install_java_version(needed)
         return installed["path"], int(installed["major"])
+
+
+def _macos_java_arch_priority(java_bin: Path) -> int:
+    """On Apple Silicon (arm64), strongly prefer native ARM64 JDKs over Rosetta x86_64 JDKs."""
+    if not is_macos():
+        return 0
+    if platform.machine().lower() not in ("arm64", "aarch64"):
+        return 0
+    s = str(java_bin).lower()
+    if "/opt/homebrew/" in s or "aarch64" in s or "arm64" in s:
+        return 0
+    if "/usr/local/" in s or "x86_64" in s or "x64" in s:
+        return 2
+    return 1

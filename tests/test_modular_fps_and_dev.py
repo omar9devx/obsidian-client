@@ -17,9 +17,9 @@ class TestModularFpsAndDevTools(unittest.TestCase):
 
     def test_jvm_flags_include_aes_prefetch_and_zgc_uncommit(self):
         ultra = fps_optimizer.build_optimized_jvm_args("obsidian_ultra", 21, 1024, 4096)
-        self.assertIn("-XX:+UseAESIntrinsics", ultra)
-        self.assertIn("-XX:AllocatePrefetchStyle=1", ultra)
-        self.assertIn("-XX:+TieredCompilation", ultra)
+        self.assertNotIn("-XX:+UseAESIntrinsics", ultra)
+        self.assertIn("-XX:+UseG1GC", ultra)
+        self.assertIn("-XX:+SegmentedCodeCache", ultra)
 
         zgc21 = fps_optimizer.build_optimized_jvm_args("zgc", 21, 1024, 4096)
         self.assertIn("-XX:+UseZGC", zgc21)
@@ -28,7 +28,7 @@ class TestModularFpsAndDevTools(unittest.TestCase):
 
     def test_tune_performance_mod_configs_writes_16_configs(self):
         with tempfile.TemporaryDirectory() as td:
-            res = fps_optimizer.tune_performance_mod_configs(Path(td), overwrite=True)
+            res = fps_optimizer.tune_performance_mod_configs(Path(td), overwrite=True, gpu_vendor="nvidia")
             self.assertGreaterEqual(res["tuned_count"], 16)
             for fname in ("sodium-extra-options.json", "nvidium-config.json", "noisium.json"):
                 self.assertIn(fname, res["files"])
@@ -46,7 +46,7 @@ class TestModularFpsAndDevTools(unittest.TestCase):
 
     def test_fps_summary_and_dev_cli_doctor(self):
         summary = fps_optimizer.get_fps_optimization_summary()
-        self.assertEqual(summary["tuned_mod_configs_count"], 16)
+        self.assertEqual(summary["tuned_mod_configs_count"], len(fps_optimizer._CONFIG_TO_MOD_KEYWORD))
         self.assertGreaterEqual(summary["chunk_builder_threads"], 1)
 
         proc = subprocess.run(

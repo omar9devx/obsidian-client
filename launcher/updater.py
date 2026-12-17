@@ -257,6 +257,26 @@ def _is_allowed_release_url(url: str) -> bool:
     return parsed.path.lower().startswith(prefix) and len(parsed.path) > len(prefix)
 
 
+_ALLOWED_REDIRECT_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+})
+MAX_UPDATE_BYTES = 512 * 1024 * 1024  # 512 MB safety ceiling against unbounded streams
+
+
+def _is_allowed_redirect_url(url: str) -> bool:
+    """Verify final redirected download URL stayed on official HTTPS GitHub CDN hosts."""
+    from urllib.parse import urlparse
+
+    u = (url or "").strip()
+    if not u:
+        return True
+    parsed = urlparse(u)
+    return parsed.scheme == "https" and (parsed.hostname or "").lower() in _ALLOWED_REDIRECT_HOSTS
+
+
 def _is_valid_sha256_input(expected_sha256: str) -> bool:
     exp = (expected_sha256 or "").strip()
     if not exp:
@@ -280,11 +300,20 @@ def apply_launcher_update(asset_url: str, asset_name: str = "", expected_sha256:
     safe_name = Path(asset_name or "ObsidianClient-update").name
     tmp_file = Path(tempfile.mkdtemp(dir=str(updates_dir))) / safe_name
 
-    with requests.get(url, stream=True, timeout=60, headers={"User-Agent": f"ObsidianClient/{__version__}"}) as resp:
+    with requests.get(url, stream=True, timeout=60, verify=True, headers={"User-Agent": f"ObsidianClient/{__version__}"}) as resp:
         resp.raise_for_status()
+        final_url = getattr(resp, "url", "")
+        if isinstance(final_url, str) and final_url and not _is_allowed_redirect_url(final_url):
+            raise ValueError(f"Blocked untrusted update redirect target: {final_url}")
+        downloaded = 0
         with open(tmp_file, "wb") as fh:
             for chunk in resp.iter_content(chunk_size=65536):
                 if chunk:
+                    downloaded += len(chunk)
+                    if downloaded > MAX_UPDATE_BYTES:
+                        fh.close()
+                        tmp_file.unlink(missing_ok=True)
+                        raise ValueError("Update payload exceeded 512 MB safety limit.")
                     fh.write(chunk)
 
     ver = verify_update_sha256(tmp_file, expected_sha256)

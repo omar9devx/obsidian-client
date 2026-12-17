@@ -18,7 +18,7 @@ from urllib3.util.retry import Retry
 
 from .config import CACHE_DIR
 
-USER_AGENT = "ObsidianClient/2.3.0 (Cross-Platform Minecraft-Java-Client)"
+USER_AGENT = "ObsidianClient/2.4.0 (Cross-Platform Minecraft-Java-Client)"
 MOJANG_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 ADOPTIUM_RELEASES_URL = "https://api.adoptium.net/v3/info/available_releases"
 ADOPTIUM_ASSETS_URL = "https://api.adoptium.net/v3/assets/latest/{major}/hotspot"
@@ -29,36 +29,34 @@ MINECRAFT_GAME_ID = 432
 CURSEFORGE_MOD_CLASS_ID = 6
 CURSEFORGE_MODPACK_CLASS_ID = 4471
 
-# Curated open-source FPS Boost Suite (Modrinth slugs) — outperforms stock Lunar Client
-FPS_BOOST_SUITE: list[dict[str, str]] = [
-    {"slug": "sodium", "fallback_slug": "embeddium", "name": "Sodium / Embeddium", "role": "Optimized OpenGL renderer; performance varies by system"},
-    {"slug": "lithium", "fallback_slug": "radium", "name": "Lithium / Radium", "role": "Game physics, AI & server/client tick optimization"},
-    {"slug": "ferrite-core", "name": "FerriteCore", "role": "Reduces memory usage on supported versions"},
-    {"slug": "entityculling", "name": "EntityCulling", "role": "Skips rendering unseen entities & block entities"},
-    {"slug": "immediatelyfast", "name": "ImmediatelyFast", "role": "Accelerates HUD, entities, particles & GUI rendering"},
-    {"slug": "modernfix", "name": "ModernFix", "role": "Much faster startup, lower memory & bug fixes"},
-    {"slug": "moreculling", "name": "MoreCulling", "role": "Smart block-face & leaf culling for high FPS"},
-    {"slug": "language-reload", "name": "Language Reload", "role": "Instant language & resource reload with lower memory churn"},
-    {"slug": "badoptimizations", "name": "BadOptimizations", "role": "Micro-optimizes lightmaps, sky, telemetry & tick overhead"},
-    {"slug": "noisium", "name": "Noisium", "role": "Accelerates worldgen & chunk loading throughput"},
-    {"slug": "sodium-extra", "name": "Sodium Extra", "role": "Extra particle, animation & cloud FPS controls"},
-    {"slug": "reeses-sodium-options", "name": "Reese's Sodium Options", "role": "Fast, clean Sodium video settings menu"},
-    {"slug": "dynamic-fps", "name": "Dynamic FPS", "role": "Drops GPU/CPU load when Minecraft is unfocused"},
-    {"slug": "ksyxis", "name": "Ksyxis", "role": "Changes spawn chunk preloading to shorten world joins"},
-    {"slug": "ebe", "name": "Enhanced Block Entities", "role": "Renders supported block entities more efficiently"},
-    {"slug": "cull-leaves", "name": "Cull Leaves", "role": "Skips rendering hidden interior leaf faces in forests"},
-    {"slug": "cubes-without-borders", "name": "Cubes Without Borders", "role": "True Borderless Fullscreen (borderless window mode)"},
-    {"slug": "exordium", "name": "Exordium", "role": "Renders HUD/GUI separately so 3D world hits max FPS"},
-    {"slug": "scalablelux", "name": "ScalableLux", "role": "Rewritten high-speed light engine for faster chunk loading & smoother frametimes"},
-    {"slug": "nvidium", "name": "Nvidium", "role": "NVIDIA Turing/RTX mesh-shader GPU renderer for massive FPS & render distance", "gpu_vendor": "nvidia"},
-    {"slug": "clumps", "name": "Clumps", "role": "Groups XP orbs into one entity to eliminate PvP & farm lag spikes"},
-    {"slug": "fastquit", "name": "FastQuit", "role": "Saves worlds asynchronously in background for instant world exit"},
-    {"slug": "memoryleakfix", "name": "Memory Leak Fix", "role": "Fixes vanilla Minecraft memory leaks for rock-solid 1% Lows over long sessions"},
-    {"slug": "rrls", "name": "Remove Reloading Screen", "role": "Loads resource packs asynchronously without freezing the game"},
-    {"slug": "let-me-despawn", "name": "Let Me Despawn", "role": "Prevents item-holding mobs from permanently draining entity tick budget"},
-    {"slug": "alternate-current", "name": "Alternate Current", "role": "Up to 20x faster redstone update engine with zero lag spikes"},
-    {"slug": "vmp-fabric", "name": "Very Many Players (VMP)", "role": "Optimizes entity tracking & chunk packets in crowded lobbies & SMPs"},
-    {"slug": "particle-core", "name": "Particle Core", "role": "Culls and optimizes particle rendering for smooth PvP & explosion frametimes"},
+# Curated open-source FPS Boost Suite (Modrinth slugs)
+# tier="core": 7 lean zero-bloat pillars that beat OptiFine out-of-the-box on any hardware.
+# tier="ultra": deep hardware-matched accelerators for ULTRA-PERF multiples-over-OptiFine FPS.
+FPS_BOOST_SUITE: list[dict[str, Any]] = [
+    {"slug": "sodium", "fallback_slug": "embeddium", "name": "Sodium / Embeddium", "tier": "core", "role": "Modern OpenGL renderer replacing vanilla pipeline"},
+    {"slug": "lithium", "fallback_slug": "radium", "name": "Lithium / Radium", "tier": "core", "role": "Game physics, AI & server/client tick optimization"},
+    {"slug": "ferrite-core", "name": "FerriteCore", "tier": "core", "role": "Cuts Minecraft RAM footprint & GC pressure"},
+    {"slug": "entityculling", "name": "EntityCulling", "tier": "core", "role": "Skips rendering unseen entities & block entities"},
+    {"slug": "immediatelyfast", "name": "ImmediatelyFast", "tier": "core", "role": "Batches HUD, entities, particles & GUI draw calls"},
+    {"slug": "sodium-extra", "name": "Sodium Extra", "tier": "core", "role": "Granular animation, particle, fog & sky FPS controls"},
+    {"slug": "cubes-without-borders", "name": "Cubes Without Borders", "tier": "core", "role": "True Borderless Fullscreen (Windows/Linux)", "skip_os": "macos"},
+    {"slug": "moreculling", "name": "MoreCulling", "tier": "ultra", "role": "Smart block-face, leaf & item-frame culling"},
+    {"slug": "enhancedblockentities", "name": "Enhanced Block Entities", "tier": "ultra", "role": "Bakes chests, signs, beds & shulkers into static chunk geometry"},
+    {"slug": "modernfix", "name": "ModernFix", "tier": "ultra", "role": "Faster startup, lower memory & vanilla bug fixes"},
+    {"slug": "badoptimizations", "name": "BadOptimizations", "tier": "ultra", "role": "Micro-optimizes lightmaps, sky, telemetry & tick overhead"},
+    {"slug": "scalablelux", "name": "ScalableLux", "tier": "ultra", "role": "Rewritten high-throughput light engine for chunk updates"},
+    {"slug": "particle-core", "name": "Particle Core", "tier": "ultra", "role": "Culls unseen particles and eliminates explosion overdraw"},
+    {"slug": "noisium", "name": "Noisium", "tier": "ultra", "role": "Accelerates worldgen & chunk loading throughput"},
+    {"slug": "reeses-sodium-options", "name": "Reese's Sodium Options", "tier": "ultra", "role": "Fast, clean Sodium video settings menu"},
+    {"slug": "language-reload", "name": "Language Reload", "tier": "ultra", "role": "Instant language & resource reload with lower memory churn"},
+    {"slug": "ksyxis", "name": "Ksyxis", "tier": "ultra", "role": "Removes spawn-chunk preloading stall on world join"},
+    {"slug": "clumps", "name": "Clumps", "tier": "ultra", "role": "Groups XP orbs into one entity to eliminate farm & PvP lag"},
+    {"slug": "fastquit", "name": "FastQuit", "tier": "ultra", "role": "Saves worlds asynchronously in background for instant world exit"},
+    {"slug": "memoryleakfix", "name": "Memory Leak Fix", "tier": "ultra", "role": "Fixes vanilla memory leaks for rock-solid 1% Lows"},
+    {"slug": "rrls", "name": "Remove Reloading Screen", "tier": "ultra", "role": "Loads resource packs asynchronously without freezing"},
+    {"slug": "let-me-despawn", "name": "Let Me Despawn", "tier": "ultra", "role": "Stops item-holding mobs from draining entity tick budget"},
+    {"slug": "alternate-current", "name": "Alternate Current", "tier": "ultra", "role": "Up to 20x faster redstone update engine"},
+    {"slug": "vmp-fabric", "name": "Very Many Players (VMP)", "tier": "ultra", "role": "Optimizes entity tracking & chunk packets in crowded servers"},
 ]
 
 _CACHE_LOCK = threading.Lock()
@@ -78,6 +76,9 @@ def create_pooled_session() -> requests.Session:
 
 
 HTTP_SESSION = create_pooled_session()
+_MODRINTH_SEARCH_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_MODRINTH_SEARCH_TTL = 90.0
+_MODRINTH_SEARCH_MAX = 96
 
 
 
@@ -340,6 +341,13 @@ def search_modrinth_modpacks(
         "offset": max(offset, 0),
         "index": idx,
     }
+    cache_key = (ptype, params["query"], params["facets"], params["limit"], params["offset"], params["index"])
+    if not api_key.strip():
+        now_ts = time.time()
+        with _CACHE_LOCK:
+            cached = _MODRINTH_SEARCH_CACHE.get(cache_key)
+            if cached and (now_ts - cached[0]) < _MODRINTH_SEARCH_TTL:
+                return dict(cached[1])
     resp = HTTP_SESSION.get(f"{MODRINTH_API_URL}/search", params=params, headers=headers, timeout=20)
     resp.raise_for_status()
     raw = resp.json()
@@ -367,7 +375,14 @@ def search_modrinth_modpacks(
                 "url": f"https://modrinth.com/{hit_type}/{slug_or_id}",
             }
         )
-    return {"total": raw.get("total_hits", len(items)), "items": items}
+    result = {"total": raw.get("total_hits", len(items)), "items": items}
+    if not api_key.strip():
+        with _CACHE_LOCK:
+            if len(_MODRINTH_SEARCH_CACHE) >= _MODRINTH_SEARCH_MAX:
+                oldest_key = min(_MODRINTH_SEARCH_CACHE, key=lambda k: _MODRINTH_SEARCH_CACHE[k][0])
+                _MODRINTH_SEARCH_CACHE.pop(oldest_key, None)
+            _MODRINTH_SEARCH_CACHE[cache_key] = (time.time(), dict(result))
+    return result
 
 
 def get_modrinth_versions(project_id: str, api_key: str = "") -> list[dict[str, Any]]:

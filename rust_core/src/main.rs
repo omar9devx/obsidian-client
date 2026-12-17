@@ -298,7 +298,7 @@ fn cmd_download_batch(args: &[String]) {
             .timeout_read(Duration::from_secs(30))
             .max_idle_connections(active_workers * 2)
             .max_idle_connections_per_host(active_workers)
-            .user_agent("ObsidianClient-RustCore/2.3.0")
+            .user_agent("ObsidianClient-RustCore/2.4.0")
             .build(),
     );
 
@@ -853,7 +853,7 @@ fn cmd_fetch_url(args: &[String]) {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_millis(6000.min(timeout_ms)))
         .timeout_read(Duration::from_millis(timeout_ms))
-        .user_agent("ObsidianClient/2.3.0 (Rust-Core)")
+        .user_agent("ObsidianClient/2.4.0 (Rust-Core)")
         .build();
     match agent.get(&url).call() {
         Ok(resp) => {
@@ -1594,6 +1594,13 @@ fn cmd_analyze_crash(args: &[String]) {
             "Open Boost & GPU Settings",
         ),
         (
+            &["duplicate mod", "is already registered", "found duplicate mods"],
+            "Duplicate Mod Installed",
+            "Two versions of the same mod are installed in your mods/ folder. Clean duplicate mod JARs to fix this immediately.",
+            "clean_dupes",
+            "Clean Duplicate Mods",
+        ),
+        (
             &["incompatible mods found", "modresolutionexception", "missing or unsupported mandatory dependencies"],
             "Mod Dependency / Version Conflict",
             "One or more .jar mods in this profile are incompatible with your Minecraft version or missing a library mod. Toggle suspect mods off in Boost & Mods.",
@@ -1837,7 +1844,16 @@ fn cmd_tune_options(args: &[String]) {
         let mut keys: Vec<&String> = kv.keys().collect();
         keys.sort();
         let content = keys.iter().map(|k| format!("{}:{}", k, kv[*k])).collect::<Vec<_>>().join("\n") + "\n";
-        let _ = fs::write(&options_path, content.as_bytes());
+        if let Err(e) = fs::write(&options_path, content.as_bytes()) {
+            let out = serde_json::json!({
+                "updated": false,
+                "created": false,
+                "error": format!("write_failed: {}", e),
+                "path": options_path.to_string_lossy()
+            });
+            println!("{}", out);
+            return;
+        }
         let out = serde_json::json!({
             "updated": true,
             "created": true,
@@ -1855,7 +1871,19 @@ fn cmd_tune_options(args: &[String]) {
     }
     let _ = fs::copy(&options_path, &latest_bak);
 
-    let raw = fs::read_to_string(&options_path).unwrap_or_default();
+    let raw = match fs::read_to_string(&options_path) {
+        Ok(s) => s,
+        Err(e) => {
+            let out = serde_json::json!({
+                "updated": false,
+                "created": false,
+                "error": format!("read_failed: {}", e),
+                "path": options_path.to_string_lossy()
+            });
+            println!("{}", out);
+            return;
+        }
+    };
     let mut seen = std::collections::HashSet::new();
     let mut out_lines: Vec<String> = Vec::new();
     let mut changed = false;
@@ -1885,8 +1913,19 @@ fn cmd_tune_options(args: &[String]) {
     if changed {
         let tmp_path = options_path.with_file_name(".tmp-options.txt");
         let body = out_lines.join("\n") + "\n";
-        if fs::write(&tmp_path, body.as_bytes()).is_ok() {
-            let _ = fs::rename(&tmp_path, &options_path);
+        let write_ok = fs::write(&tmp_path, body.as_bytes())
+            .and_then(|_| fs::rename(&tmp_path, &options_path))
+            .or_else(|_| fs::write(&options_path, body.as_bytes()));
+        if let Err(e) = write_ok {
+            let _ = fs::remove_file(&tmp_path);
+            let out = serde_json::json!({
+                "updated": false,
+                "created": false,
+                "error": format!("write_failed: {}", e),
+                "path": options_path.to_string_lossy()
+            });
+            println!("{}", out);
+            return;
         }
     }
 
@@ -3136,7 +3175,7 @@ fn cmd_batch_exec(args: &[String]) {
         let cmd = task.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
         match cmd {
             "detect-gpu" => results.push(detect_gpu_native()),
-            "version" => results.push(serde_json::json!({"name": "obsidian-core", "version": "2.3.0", "engine": "rust"})),
+            "version" => results.push(serde_json::json!({"name": "obsidian-core", "version": "2.4.0", "engine": "rust"})),
             "read-options" => {
                 let p = task.get("path").and_then(|v| v.as_str()).unwrap_or("");
                 let mut map = serde_json::Map::new();
@@ -3162,7 +3201,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("version") => {
-            println!(r#"{{"name":"obsidian-core","version":"2.3.0","engine":"rust","capabilities":["download-batch","ping-servers","scan-mods","verify-files","fetch-url","hash-file","hash-batch","scan-packs","scan-worlds","archive-dir","safe-extract-zip","extract-natives","dir-stats","analyze-crash","clean-cache","scan-screenshots","tune-options","system-info","check-java-installs","prune-backups","verify-dir","dedup-mods","search-logs","sha256-verify","scan-instances","parse-servers-dat","detect-gpu","read-options","audit-assets","parse-mrpack","bench-disk","diff-dirs","scan-saves-size","batch-exec","build-jvm-args","hardware-profile","tune-mod-configs","resolve-version","modrinth-search","modrinth-resolve-batch","build-diagnostics","ui-rank-palette","ui-filter-versions","ui-filter-mods","ui-format-console","ui-format-stats"]}}"#);
+            println!(r#"{{"name":"obsidian-core","version":"2.4.0","engine":"rust","capabilities":["download-batch","ping-servers","scan-mods","verify-files","fetch-url","hash-file","hash-batch","scan-packs","scan-worlds","archive-dir","safe-extract-zip","extract-natives","dir-stats","analyze-crash","clean-cache","scan-screenshots","tune-options","system-info","check-java-installs","prune-backups","verify-dir","dedup-mods","search-logs","sha256-verify","scan-instances","parse-servers-dat","detect-gpu","read-options","audit-assets","parse-mrpack","bench-disk","diff-dirs","scan-saves-size","batch-exec","build-jvm-args","hardware-profile","tune-mod-configs","resolve-version","modrinth-search","modrinth-resolve-batch","build-diagnostics","ui-rank-palette","ui-filter-versions","ui-filter-mods","ui-format-console","ui-format-stats"]}}"#);
         }
         Some("download-batch") => cmd_download_batch(&args[1..]),
         Some("ping-servers") => cmd_ping_servers(&args[1..]),
@@ -3276,9 +3315,9 @@ mod tests {
     #[test]
     fn test_parse_sha256_manifest_for_file() {
         let digest = "a".repeat(64);
-        let manifest = format!("{}  ObsidianClient-Setup-2.3.0.exe\n", digest);
+        let manifest = format!("{}  ObsidianClient-Setup-2.4.0.exe\n", digest);
         assert_eq!(
-            parse_sha256_manifest_for_file(&manifest, "ObsidianClient-Setup-2.3.0.exe"),
+            parse_sha256_manifest_for_file(&manifest, "ObsidianClient-Setup-2.4.0.exe"),
             Some(digest)
         );
         assert_eq!(parse_sha256_manifest_for_file(&manifest, "other.exe"), None);

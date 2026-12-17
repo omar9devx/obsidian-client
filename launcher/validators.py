@@ -43,3 +43,54 @@ def validate_server_address(address: str) -> str:
         if not (1 <= port <= 65535):
             raise ValueError("Server port must be between 1 and 65535.")
     return clean
+
+_SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._ -]{1,180}$")
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def validate_https_url(url: str, allowed_hosts: set[str] | frozenset[str] | None = None) -> str:
+    """Enforce strict HTTPS URL with no embedded credentials, control chars, or untrusted hosts."""
+    from urllib.parse import urlparse
+
+    clean = (url or "").strip()
+    if not clean or any(ord(c) < 32 or ord(c) == 127 for c in clean):
+        raise ValueError("URL must be a clean HTTPS link without control characters.")
+    parsed = urlparse(clean)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("Only HTTPS URLs with a valid hostname are permitted.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Embedded credentials in URLs are not permitted.")
+    host = parsed.hostname.lower()
+    if allowed_hosts is not None and host not in {h.lower() for h in allowed_hosts}:
+        raise ValueError(f"Host '{host}' is not in the allowed trusted hosts list.")
+    return clean
+
+
+def validate_safe_filename(name: str) -> str:
+    """Validate a standalone filename (no path separators, traversal, null bytes, or OS reserved names)."""
+    clean = (name or "").strip()
+    if not clean or "/" in clean or "\\" in clean or "\x00" in clean or ".." in clean:
+        raise ValueError("Filename contains forbidden path traversal or separator characters.")
+    if clean in (".", "..") or clean.endswith(".") or not _SAFE_FILENAME_RE.match(clean):
+        raise ValueError("Filename contains unsupported characters or exceeds safe length.")
+    stem = clean.split(".", 1)[0].upper()
+    if stem in _WIN_RESERVED_NAMES:
+        raise ValueError("Filename uses a reserved operating system device name.")
+    return clean
+
+
+def resolve_within_dir(base_dir: "Path | str", target: "Path | str") -> "Path":
+    """Resolve target path and guarantee it remains strictly inside base_dir (blocks symlink escapes)."""
+    from pathlib import Path
+
+    base_resolved = Path(base_dir).resolve()
+    target_path = Path(target)
+    candidate = (target_path if target_path.is_absolute() else (base_resolved / target_path)).resolve()
+    if not candidate.is_relative_to(base_resolved):
+        raise ValueError(f"Path escape blocked: '{target}' resolves outside '{base_resolved}'.")
+    return candidate
+

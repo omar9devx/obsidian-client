@@ -729,7 +729,7 @@ def rust_tune_options(options_path: Path, kv: dict[str, str]) -> dict[str, Any] 
         if proc.returncode != 0 or not proc.stdout.strip():
             return None
         data = json.loads(proc.stdout.strip())
-        return data if isinstance(data, dict) else None
+        return data if (isinstance(data, dict) and not data.get("error")) else None
     except Exception:
         return None
 
