@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.4.0)"
+        description: "Release tag (e.g. v2.4)"
         required: true
         default: "v2.4"
       notes:
         description: "Release description / changelog"
         required: false
-        default: "Automated multi-platform build (Windows, Linux, macOS)."
+        default: "Automated multi-platform build (Windows, Linux, macOS — Portable + Setup)."
 
 permissions:
   contents: write
@@ -136,14 +136,31 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Python build deps
         run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt "pyinstaller>=6.11,<7.0"
-      - name: Build Windows EXE + Rust Core
+      - name: Build Windows Portable EXE + NSIS Setup EXE
         shell: pwsh
-        run: .\build_exe.ps1
+        run: |
+          .\build_exe.ps1
+          $Makensis = Get-Command makensis -ErrorAction SilentlyContinue
+          if (-not $Makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $Makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          } elseif (-not $Makensis) {
+            choco install nsis -y
+            $Makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          } else {
+            $Makensis = $Makensis.Source
+          }
+          & $Makensis /V2 installer\ObsidianClientSetup.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist\ObsidianClient-Setup-*.exe | ForEach-Object {
+            $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)" | Out-File -FilePath dist\SHA256SUMS.txt -Append -Encoding ascii
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-build
           path: |
             dist/ObsidianClient.exe
+            dist/ObsidianClient-Setup-*.exe
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -164,14 +181,16 @@ jobs:
           sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.0 libfuse2 file
           sudo curl -fSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /usr/local/bin/appimagetool
           sudo chmod +x /usr/local/bin/appimagetool
-      - name: Build Linux AppImage + Rust Core
+      - name: Build Linux Portable AppImage + Setup Installer AppImage
         run: |
           chmod +x *.sh
           bash ./build_appimage.sh
+          bash ./build_setup.sh --skip-sysdeps --skip-tests --appimage-only
       - uses: actions/upload-artifact@v4
         with:
           name: linux-build
-          path: dist/ObsidianClient-*.AppImage
+          path: |
+            dist/ObsidianClient-*.AppImage
           if-no-files-found: error
 
   build-macos:
@@ -185,24 +204,24 @@ jobs:
         with:
           python-version: "3.11"
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build macOS DMG + Rust Core
+      - name: Build macOS DMG Installer + Portable ZIP
         run: |
           chmod +x *.sh
           bash ./build_macos.sh
+          ARCH="$(uname -m)"
+          ditto -c -k --sequesterRsrc --keepParent "dist/ObsidianClient.app" "dist/ObsidianClient-2.4.0-macOS-${ARCH}-Portable.zip"
+          shasum -a 256 "dist/ObsidianClient-2.4.0-macOS-${ARCH}-Portable.zip" >> "dist/ObsidianClient-2.4.0-macOS-${ARCH}.dmg.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-build
           path: |
             dist/ObsidianClient-*.dmg
             dist/ObsidianClient-*.dmg.sha256
+            dist/ObsidianClient-*-Portable.zip
           if-no-files-found: error
 
   create-draft-release:
     needs: [unpack-and-sync, build-windows, build-linux, build-macos]
-    if: >-
-      always() &&
-      needs.unpack-and-sync.result == 'success' &&
-      (needs.build-windows.result == 'success' || needs.build-linux.result == 'success' || needs.build-macos.result == 'success')
     runs-on: ubuntu-22.04
     steps:
       - name: Download all built artifacts
@@ -211,7 +230,7 @@ jobs:
           path: release_files
           merge-multiple: true
 
-      - name: Create Draft GitHub Release
+      - name: Create Draft GitHub Release (only when all 3 OS builds succeed)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.unpack-and-sync.outputs.tag }}
