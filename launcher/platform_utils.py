@@ -128,9 +128,16 @@ def detect_platform_info() -> dict[str, Any]:
     return dict(_detect_platform_info_cached())
 
 
-def classify_macos_model(hw_model: str) -> str:
+def classify_macos_model(hw_model: str = "") -> str:
     """Map Apple sysctl hw.model identifier to friendly Mac family (MacBook Pro/Air, iMac, Mac mini, Mac Studio)."""
-    m = (hw_model or "").strip().lower()
+    raw = (hw_model or "").strip()
+    if not raw and is_macos():
+        try:
+            proc = subprocess.run(["sysctl", "-n", "hw.model"], capture_output=True, text=True, timeout=2)
+            raw = (proc.stdout or "").strip()
+        except Exception:
+            raw = ""
+    m = raw.lower()
     if not m:
         return "Mac"
     if "macbookpro" in m:

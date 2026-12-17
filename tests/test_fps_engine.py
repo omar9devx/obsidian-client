@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from launcher import apis, engine
@@ -127,7 +128,8 @@ class FpsEngineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             gdir = Path(tmp)
             from launcher import fps_optimizer
-            fps_optimizer.ensure_borderless_fullscreen_config(gdir)
+            with patch.object(fps_optimizer, "is_linux", return_value=True),                  patch.object(fps_optimizer, "is_macos", return_value=False),                  patch.object(fps_optimizer, "is_windows", return_value=False):
+                fps_optimizer.ensure_borderless_fullscreen_config(gdir)
             cwb = json.loads((gdir / "config" / "cubes-without-borders.json").read_text(encoding="utf-8"))
             self.assertEqual(cwb["borderlessFullscreenType"], "linux:windowed")
 
