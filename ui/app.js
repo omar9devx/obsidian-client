@@ -4,7 +4,7 @@
 
 const state = {
   appName: "Obsidian Client",
-  appVersion: "2.4.0",
+  appVersion: "2.5.0",
   instancesMeta: [],
   consoleAutoScroll: true,
   pwStep: 1,
@@ -332,6 +332,7 @@ function updateHeaderTitle() {
     play: "nav_play",
     servers: "nav_servers",
     boost: "nav_boost",
+    shifter: "nav_shifter",
     mods: "nav_mods",
     modpacks: "nav_modpacks",
     content: "nav_content",
@@ -372,6 +373,8 @@ function switchTab(tabId) {
         }
       }).catch(() => {});
     }
+  } else if (tabId === "shifter") {
+    loadShifterStudio();
   } else if (tabId === "boost") {
     renderFpsBoostSuite();
     renderServers();
@@ -3906,7 +3909,7 @@ async function reloadBootstrapConfig() {
   if (!api()) return;
   const boot = await api().get_bootstrap_state();
   state.appName = boot.app_name || "Obsidian Client";
-  state.appVersion = boot.app_version || "2.4.0";
+  state.appVersion = boot.app_version || "2.5.0";
   state.config = boot.config;
   state.translations = boot.translations || state.translations;
   state.accentColors = boot.accent_colors || {};
@@ -4879,3 +4882,643 @@ function bindUltraPerfUI() {
   }, 500);
 }
 document.addEventListener("DOMContentLoaded", bindUltraPerfUI);
+
+// ============================================================================
+// OBSIDIANSHIFTER v2.5 STUDIO (CARBON STUDIO HUD + 20 MODULES + INSPECTOR)
+// ============================================================================
+const shifterState = {
+  data: null,
+  category: "all",
+  search: "",
+  inspectId: null,
+  recordingKey: false,
+  saveTimer: null,
+};
+
+const SHIFTER_PREVIEW_LABELS = {
+  fps: "240 FPS | 198 1%",
+  cps: "14 | 11 CPS",
+  coords: "X 124 Y 68 Z -42 • N",
+  direction: "W  ·  N 0°  ·  E",
+  ping: "24 ms",
+  armor: "HELM 98% • SWORD 94%",
+  potions: "SPEED II 1:42",
+  reach: "2.84 blocks",
+  combo: "4 Combo",
+  scoreboard: "SCOREBOARD",
+  clock: "21:45 • 1h12m",
+  server_ip: "play.obsidian.gg",
+  memory: "1420/4096 MB (34%)",
+  togglesprint: "[Sprint: ON]",
+};
+
+async function loadShifterStudio() {
+  if (!api()?.get_shift_gui_config) return;
+  try {
+    shifterState.data = await api().get_shift_gui_config();
+    bindShifterControlsOnce();
+    renderShifterStudio();
+  } catch (err) {
+    showToast(err.message || String(err), "error");
+  }
+}
+
+function scheduleSaveShifter() {
+  if (!shifterState.data || !api()?.save_shift_gui_config) return;
+  clearTimeout(shifterState.saveTimer);
+  shifterState.saveTimer = setTimeout(async () => {
+    try {
+      const payload = {
+        enabled: shifterState.data.enabled,
+        menu_key: shifterState.data.menu_key,
+        zoom_key: shifterState.data.zoom_key,
+        active_profile: shifterState.data.active_profile,
+        accent_color: shifterState.data.accent_color,
+        bg_opacity: shifterState.data.bg_opacity,
+        show_border: shifterState.data.show_border,
+        snap_grid: shifterState.data.snap_grid,
+        grid_size: shifterState.data.grid_size,
+        hide_in_f3: shifterState.data.hide_in_f3,
+        zoom_fov: shifterState.data.zoom_fov,
+        modules: shifterState.data.modules,
+      };
+      const res = await api().save_shift_gui_config(payload);
+      if (res?.config) {
+        Object.assign(shifterState.data, res.config);
+      }
+    } catch (err) {
+      showToast(err.message || String(err), "error");
+    }
+  }, 130);
+}
+
+function bindShifterControlsOnce() {
+  const en = $("shifter-enabled-toggle");
+  if (en && !en.dataset.bound) {
+    en.dataset.bound = "1";
+    en.addEventListener("change", () => {
+      if (!shifterState.data) return;
+      shifterState.data.enabled = Boolean(en.checked);
+      scheduleSaveShifter();
+      renderShifterStudio();
+    });
+  }
+  const snap = $("shifter-snap-toggle");
+  if (snap && !snap.dataset.bound) {
+    snap.dataset.bound = "1";
+    snap.addEventListener("change", () => {
+      if (!shifterState.data) return;
+      shifterState.data.snap_grid = Boolean(snap.checked);
+      scheduleSaveShifter();
+    });
+  }
+  const f3 = $("shifter-f3-toggle");
+  if (f3 && !f3.dataset.bound) {
+    f3.dataset.bound = "1";
+    f3.addEventListener("change", () => {
+      if (!shifterState.data) return;
+      shifterState.data.hide_in_f3 = Boolean(f3.checked);
+      scheduleSaveShifter();
+    });
+  }
+  const border = $("shifter-border-toggle");
+  if (border && !border.dataset.bound) {
+    border.dataset.bound = "1";
+    border.addEventListener("change", () => {
+      if (!shifterState.data) return;
+      shifterState.data.show_border = Boolean(border.checked);
+      scheduleSaveShifter();
+      renderShifterHudStage();
+    });
+  }
+  const op = $("shifter-opacity-slider");
+  if (op && !op.dataset.bound) {
+    op.dataset.bound = "1";
+    op.addEventListener("input", () => {
+      if (!shifterState.data) return;
+      shifterState.data.bg_opacity = Number(op.value);
+      const ov = $("shifter-opacity-val");
+      if (ov) ov.textContent = `${Math.round(shifterState.data.bg_opacity * 100)}%`;
+      scheduleSaveShifter();
+      renderShifterHudStage();
+    });
+  }
+  const bindBtn = $("btn-shifter-bind-menu");
+  if (bindBtn && !bindBtn.dataset.bound) {
+    bindBtn.dataset.bound = "1";
+    bindBtn.addEventListener("click", () => {
+      if (!shifterState.data) return;
+      shifterState.recordingKey = true;
+      bindBtn.classList.add("recording");
+      const lbl = $("shifter-menu-key-label");
+      if (lbl) lbl.textContent = "PRESS KEY...";
+      const onKey = (ev) => {
+        ev.preventDefault();
+        window.removeEventListener("keydown", onKey, true);
+        shifterState.recordingKey = false;
+        bindBtn.classList.remove("recording");
+        const code = (ev.code || ev.key || "RSHIFT").replace(/^Key/, "").replace(/^ShiftRight$/, "RSHIFT").replace(/^ShiftLeft$/, "LSHIFT").toUpperCase();
+        shifterState.data.menu_key = code.slice(0, 16);
+        scheduleSaveShifter();
+        renderShifterStudio();
+      };
+      window.addEventListener("keydown", onKey, true);
+    });
+  }
+  const copyTextSafe = async (text) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    const ta = $("shifter-json-textarea");
+    if (ta) {
+      ta.focus();
+      ta.select();
+      try {
+        return Boolean(document.execCommand("copy"));
+      } catch (_) {}
+    }
+    return false;
+  };
+  const openShifterJsonModal = (mode, content = "") => {
+    const modal = $("shifter-json-modal");
+    const title = $("shifter-json-modal-title");
+    const hint = $("shifter-json-modal-hint");
+    const ta = $("shifter-json-textarea");
+    const copyBtn = $("btn-shifter-json-copy");
+    const applyBtn = $("btn-shifter-json-apply");
+    if (!modal || !ta) return;
+    const isAr = state.config?.language === "ar";
+    modal.dataset.mode = mode;
+    ta.value = content;
+    ta.readOnly = mode === "export";
+    if (title) {
+      title.textContent = mode === "export"
+        ? (isAr ? "تصدير بروفايل ObsidianShifter (JSON)" : "Export ObsidianShifter Profile (JSON)")
+        : (isAr ? "استيراد بروفايل ObsidianShifter (JSON)" : "Import ObsidianShifter Profile (JSON)");
+    }
+    if (hint) {
+      hint.textContent = mode === "export"
+        ? (isAr ? "انسخ النص التالي لمشاركة إعدادات الـ HUD والموديولات." : "Copy the JSON below to back up or share your HUD & module layout.")
+        : (isAr ? "الصق نص JSON لبروفايل ObsidianShifter واضغط تطبيق." : "Paste an ObsidianShifter profile JSON below and click Apply Import.");
+    }
+    if (copyBtn) copyBtn.classList.toggle("hidden", mode !== "export");
+    if (applyBtn) applyBtn.classList.toggle("hidden", mode !== "import");
+    modal.classList.remove("hidden");
+    ta.focus();
+    if (mode === "export") ta.select();
+  };
+  const closeShifterJsonModal = () => {
+    const modal = $("shifter-json-modal");
+    if (modal) modal.classList.add("hidden");
+  };
+  const expBtn = $("btn-shifter-export");
+  if (expBtn && !expBtn.dataset.bound) {
+    expBtn.dataset.bound = "1";
+    expBtn.addEventListener("click", async () => {
+      if (!api()?.export_shift_gui_profile) return;
+      try {
+        const res = await api().export_shift_gui_profile();
+        if (res?.json) {
+          openShifterJsonModal("export", res.json);
+          const copied = await copyTextSafe(res.json);
+          if (copied) {
+            showToast(state.config?.language === "ar" ? "تم نسخ ملف البروفايل JSON!" : "ObsidianShifter profile JSON copied!", "success");
+          }
+        }
+      } catch (err) {
+        showToast(err.message || String(err), "error");
+      }
+    });
+  }
+  const impBtn = $("btn-shifter-import");
+  if (impBtn && !impBtn.dataset.bound) {
+    impBtn.dataset.bound = "1";
+    impBtn.addEventListener("click", () => {
+      openShifterJsonModal("import", "");
+    });
+  }
+  const jsonCloseBtn = $("btn-shifter-json-close");
+  if (jsonCloseBtn && !jsonCloseBtn.dataset.bound) {
+    jsonCloseBtn.dataset.bound = "1";
+    jsonCloseBtn.addEventListener("click", closeShifterJsonModal);
+  }
+  const jsonCopyBtn = $("btn-shifter-json-copy");
+  if (jsonCopyBtn && !jsonCopyBtn.dataset.bound) {
+    jsonCopyBtn.dataset.bound = "1";
+    jsonCopyBtn.addEventListener("click", async () => {
+      const ta = $("shifter-json-textarea");
+      if (!ta?.value) return;
+      const ok = await copyTextSafe(ta.value);
+      showToast(
+        ok
+          ? (state.config?.language === "ar" ? "تم النسخ بنجاح!" : "Copied to clipboard!")
+          : (state.config?.language === "ar" ? "حدد النص واضغط Ctrl+C للنسخ." : "Select the text and press Ctrl+C."),
+        ok ? "success" : "info"
+      );
+    });
+  }
+  const jsonApplyBtn = $("btn-shifter-json-apply");
+  if (jsonApplyBtn && !jsonApplyBtn.dataset.bound) {
+    jsonApplyBtn.dataset.bound = "1";
+    jsonApplyBtn.addEventListener("click", async () => {
+      if (!api()?.import_shift_gui_profile) return;
+      const ta = $("shifter-json-textarea");
+      const raw = (ta?.value || "").trim();
+      if (!raw) return;
+      try {
+        const res = await api().import_shift_gui_profile(raw);
+        if (res?.config && shifterState.data) {
+          Object.assign(shifterState.data, res.config);
+          closeShifterJsonModal();
+          renderShifterStudio();
+          showToast(state.config?.language === "ar" ? "تم استيراد البروفايل بنجاح!" : "Profile imported!", "success");
+        }
+      } catch (err) {
+        showToast(err.message || String(err), "error");
+      }
+    });
+  }
+  const resetBtn = $("btn-shifter-reset-layout");
+  if (resetBtn && !resetBtn.dataset.bound) {
+    resetBtn.dataset.bound = "1";
+    resetBtn.addEventListener("click", async () => {
+      if (!api()?.reset_shift_gui_layout) return;
+      const res = await api().reset_shift_gui_layout();
+      if (res?.config && shifterState.data) {
+        Object.assign(shifterState.data, res.config);
+        renderShifterStudio();
+        showToast(state.config?.language === "ar" ? "تمت إعادة تخطيط الـ HUD." : "HUD layout reset.", "success");
+      }
+    });
+  }
+  const closeIns = $("btn-shifter-inspector-close");
+  if (closeIns && !closeIns.dataset.bound) {
+    closeIns.dataset.bound = "1";
+    closeIns.addEventListener("click", () => {
+      shifterState.inspectId = null;
+      renderShifterInspector();
+    });
+  }
+  const resetModBtn = $("btn-shifter-inspector-reset");
+  if (resetModBtn && !resetModBtn.dataset.bound) {
+    resetModBtn.dataset.bound = "1";
+    resetModBtn.addEventListener("click", () => {
+      const data = shifterState.data;
+      const id = shifterState.inspectId;
+      if (!data || !id) return;
+      const spec = (data.catalog?.modules || []).find((m) => m.id === id);
+      if (!spec || !data.modules?.[id]) return;
+      const defaults = {};
+      (spec.settings || []).forEach((s) => { defaults[s.key] = s.default; });
+      data.modules[id].scale = 1.0;
+      data.modules[id].show_background = true;
+      data.modules[id].x = spec.x;
+      data.modules[id].y = spec.y;
+      data.modules[id].settings = defaults;
+      scheduleSaveShifter();
+      renderShifterStudio();
+      showToast(state.config?.language === "ar" ? "تمت إعادة إعدادات الموديول للافتراضي." : `${spec.name} reset to defaults.`, "success");
+    });
+  }
+  document.querySelectorAll(".shifter-preset-btn").forEach((btn) => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", async () => {
+      if (!api()?.apply_shift_gui_preset) return;
+      const res = await api().apply_shift_gui_preset(btn.dataset.preset);
+      if (res?.config && shifterState.data) {
+        Object.assign(shifterState.data, res.config);
+        renderShifterStudio();
+      }
+    });
+  });
+  document.querySelectorAll(".shifter-cat-btn").forEach((btn) => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => {
+      shifterState.category = btn.dataset.cat || "all";
+      document.querySelectorAll(".shifter-cat-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      renderShifterModuleGrid();
+    });
+  });
+  const search = $("shifter-search-input");
+  if (search && !search.dataset.bound) {
+    search.dataset.bound = "1";
+    search.addEventListener("input", () => {
+      shifterState.search = search.value.trim().toLowerCase();
+      renderShifterModuleGrid();
+    });
+  }
+}
+
+function renderShifterStudio() {
+  const data = shifterState.data;
+  if (!data) return;
+
+  const pill = $("shifter-compat-pill");
+  if (pill && data.support) {
+    pill.textContent = data.support.supported
+      ? `${(data.instance_loader || "fabric").toUpperCase()} ${data.instance_mc || ""} • Ready`
+      : (data.support.message || "Requires Fabric / NeoForge / Forge");
+    pill.classList.toggle("ready", Boolean(data.support.supported));
+    pill.classList.toggle("warn", !data.support.supported);
+  }
+  const catalog = data.catalog?.modules || [];
+  const activeCount = catalog.filter((m) => data.modules?.[m.id]?.enabled).length;
+  const counter = $("shifter-active-counter");
+  if (counter) counter.textContent = `${activeCount} / ${catalog.length} ON`;
+
+  const en = $("shifter-enabled-toggle");
+  if (en) en.checked = Boolean(data.enabled);
+  const snap = $("shifter-snap-toggle");
+  if (snap) snap.checked = Boolean(data.snap_grid);
+  const f3 = $("shifter-f3-toggle");
+  if (f3) f3.checked = Boolean(data.hide_in_f3);
+  const border = $("shifter-border-toggle");
+  if (border) border.checked = Boolean(data.show_border);
+  const op = $("shifter-opacity-slider");
+  if (op) op.value = String(data.bg_opacity ?? 0.86);
+  const ov = $("shifter-opacity-val");
+  if (ov) ov.textContent = `${Math.round((data.bg_opacity ?? 0.86) * 100)}%`;
+  const keyLbl = $("shifter-menu-key-label");
+  if (keyLbl && !shifterState.recordingKey) keyLbl.textContent = data.menu_key || "RSHIFT";
+
+  document.querySelectorAll(".shifter-preset-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.preset === data.active_profile);
+  });
+
+  const swWrap = $("shifter-accent-swatches");
+  if (swWrap && data.catalog?.swatches) {
+    swWrap.innerHTML = "";
+    data.catalog.swatches.forEach((hex) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `shifter-swatch ${(data.accent_color || "").toUpperCase() === hex.toUpperCase() ? "active" : ""}`;
+      b.style.background = hex;
+      b.title = hex;
+      b.addEventListener("click", () => {
+        data.accent_color = hex;
+        scheduleSaveShifter();
+        renderShifterStudio();
+      });
+      swWrap.appendChild(b);
+    });
+  }
+
+  renderShifterHudStage();
+  renderShifterInspector();
+  renderShifterModuleGrid();
+}
+
+function renderShifterHudStage() {
+  const stage = $("shifter-hud-stage");
+  const layer = $("shifter-hud-layer") || stage;
+  const guideX = $("shifter-guide-x");
+  const guideY = $("shifter-guide-y");
+  const data = shifterState.data;
+  if (!stage || !layer || !data) return;
+  layer.innerHTML = "";
+  const catalog = data.catalog?.modules || [];
+  const accent = data.accent_color || "#C8F560";
+  const alpha = Math.max(0.15, Math.min(1.0, Number(data.bg_opacity ?? 0.86)));
+
+  catalog.filter((m) => m.hud).forEach((m) => {
+    const st = data.modules?.[m.id];
+    if (!st || !st.enabled) return;
+    const chip = document.createElement("div");
+    chip.className = "shifter-hud-chip";
+    if (m.id === "keystrokes") {
+      chip.innerHTML = `<div class="shifter-mini-keys"><span></span><span class="lit">W</span><span></span><span>A</span><span>S</span><span>D</span></div>`;
+    } else {
+      chip.textContent = SHIFTER_PREVIEW_LABELS[m.id] || m.name;
+    }
+    chip.style.left = `${Math.round((st.x || 0) * 84)}%`;
+    chip.style.top = `${Math.round((st.y || 0) * 82)}%`;
+    chip.style.background = st.show_background === false ? "transparent" : `rgba(20, 22, 26, ${alpha.toFixed(2)})`;
+    chip.style.borderColor = data.show_border && st.show_background !== false ? accent : "transparent";
+    chip.style.color = (m.id === "fps" || m.id === "togglesprint" || m.id === "direction" || m.id === "reach") ? accent : "#F2F4F8";
+
+    chip.addEventListener("dblclick", () => {
+      shifterState.inspectId = m.id;
+      renderShifterInspector();
+    });
+
+    chip.addEventListener("mousedown", (ev) => {
+      ev.preventDefault();
+      const rect = stage.getBoundingClientRect();
+      const chipRect = chip.getBoundingClientRect();
+      const offX = ev.clientX - chipRect.left;
+      const offY = ev.clientY - chipRect.top;
+      const onMove = (mv) => {
+        let nx = (mv.clientX - rect.left - offX) / Math.max(1, rect.width - chipRect.width);
+        let ny = (mv.clientY - rect.top - offY) / Math.max(1, rect.height - chipRect.height);
+        nx = Math.max(0, Math.min(1, nx));
+        ny = Math.max(0, Math.min(1, ny));
+        if (data.snap_grid) {
+          nx = Math.round(nx * 40) / 40;
+          ny = Math.round(ny * 20) / 20;
+        }
+        const nearCx = Math.abs(nx - 0.5) < 0.03;
+        const nearCy = Math.abs(ny - 0.5) < 0.04;
+        if (nearCx) nx = 0.5;
+        if (nearCy) ny = 0.5;
+        if (guideX) guideX.classList.toggle("hidden", !nearCx);
+        if (guideY) guideY.classList.toggle("hidden", !nearCy);
+        st.x = Number(nx.toFixed(4));
+        st.y = Number(ny.toFixed(4));
+        chip.style.left = `${Math.round(st.x * 84)}%`;
+        chip.style.top = `${Math.round(st.y * 82)}%`;
+      };
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        if (guideX) guideX.classList.add("hidden");
+        if (guideY) guideY.classList.add("hidden");
+        scheduleSaveShifter();
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+    layer.appendChild(chip);
+  });
+}
+
+function renderShifterInspector() {
+  const panel = $("shifter-inspector");
+  const body = $("shifter-inspector-body");
+  const data = shifterState.data;
+  if (!panel || !body || !data) return;
+  const spec = (data.catalog?.modules || []).find((m) => m.id === shifterState.inspectId);
+  if (!spec) {
+    panel.classList.add("hidden");
+    return;
+  }
+  panel.classList.remove("hidden");
+  const nameEl = $("shifter-inspector-name");
+  const descEl = $("shifter-inspector-desc");
+  if (nameEl) nameEl.textContent = `${spec.name} — Settings`;
+  if (descEl) descEl.textContent = spec.desc;
+
+  const st = data.modules[spec.id];
+  if (!st.settings) st.settings = {};
+  body.innerHTML = "";
+
+  if (spec.hud) {
+    const bgRow = document.createElement("label");
+    bgRow.className = "shifter-setting-row";
+    bgRow.innerHTML = `<span>${t("shifter_show_bg", "Show Background")}</span>`;
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = st.show_background !== false;
+    cb.addEventListener("change", () => {
+      st.show_background = Boolean(cb.checked);
+      scheduleSaveShifter();
+      renderShifterHudStage();
+    });
+    bgRow.appendChild(cb);
+    body.appendChild(bgRow);
+  }
+
+  (spec.settings || []).forEach((s) => {
+    const row = document.createElement("label");
+    row.className = "shifter-setting-row";
+    const lbl = document.createElement("span");
+    lbl.textContent = s.label;
+    row.appendChild(lbl);
+
+    const cur = st.settings[s.key] !== undefined ? st.settings[s.key] : s.default;
+    if (s.kind === "toggle") {
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = Boolean(cur);
+      cb.addEventListener("change", () => {
+        st.settings[s.key] = Boolean(cb.checked);
+        scheduleSaveShifter();
+      });
+      row.appendChild(cb);
+    } else if (s.kind === "slider") {
+      const wrap = document.createElement("span");
+      wrap.className = "shifter-scale-wrap";
+      const valSpan = document.createElement("span");
+      valSpan.textContent = String(cur);
+      const rng = document.createElement("input");
+      rng.type = "range";
+      rng.min = String(s.min);
+      rng.max = String(s.max);
+      rng.step = String(s.step);
+      rng.value = String(cur);
+      rng.addEventListener("input", () => {
+        st.settings[s.key] = Number(rng.value);
+        valSpan.textContent = rng.value;
+        scheduleSaveShifter();
+      });
+      wrap.append(rng, valSpan);
+      row.appendChild(wrap);
+    } else if (s.kind === "choice") {
+      const sel = document.createElement("select");
+      (s.choices || []).forEach((c) => {
+        const opt = document.createElement("option");
+        opt.value = c;
+        opt.textContent = c.toUpperCase();
+        opt.selected = String(cur).toLowerCase() === c.toLowerCase();
+        sel.appendChild(opt);
+      });
+      sel.addEventListener("change", () => {
+        st.settings[s.key] = sel.value;
+        scheduleSaveShifter();
+      });
+      row.appendChild(sel);
+    }
+    body.appendChild(row);
+  });
+}
+
+function renderShifterModuleGrid() {
+  const grid = $("shifter-module-grid");
+  const data = shifterState.data;
+  if (!grid || !data) return;
+  grid.innerHTML = "";
+  const catalog = data.catalog?.modules || [];
+  const q = shifterState.search;
+  const cat = shifterState.category;
+
+  catalog.forEach((m) => {
+    if (cat !== "all" && m.category !== cat) return;
+    if (q && !`${m.id} ${m.name} ${m.desc} ${m.category}`.toLowerCase().includes(q)) return;
+    const st = data.modules?.[m.id] || { enabled: false, scale: 1.0 };
+
+    const card = document.createElement("div");
+    card.className = `shifter-mod-card ${st.enabled ? "enabled" : ""}`;
+
+    const top = document.createElement("div");
+    top.className = "shifter-mod-top";
+    const title = document.createElement("span");
+    title.className = "shifter-mod-title";
+    title.textContent = m.name;
+    const badge = document.createElement("span");
+    badge.className = "shifter-mod-cat";
+    badge.textContent = m.category;
+    top.append(title, badge);
+
+    const desc = document.createElement("p");
+    desc.className = "shifter-mod-desc";
+    desc.textContent = m.desc;
+
+    const foot = document.createElement("div");
+    foot.className = "shifter-mod-foot";
+
+    if (m.hud) {
+      const wrap = document.createElement("label");
+      wrap.className = "shifter-scale-wrap";
+      const lbl = document.createElement("span");
+      lbl.textContent = `${Number(st.scale || 1).toFixed(1)}x`;
+      const slider = document.createElement("input");
+      slider.type = "range";
+      slider.min = "0.5";
+      slider.max = "2.5";
+      slider.step = "0.1";
+      slider.value = String(st.scale || 1.0);
+      slider.addEventListener("input", () => {
+        st.scale = Number(slider.value);
+        lbl.textContent = `${st.scale.toFixed(1)}x`;
+        scheduleSaveShifter();
+      });
+      wrap.append(slider, lbl);
+      foot.appendChild(wrap);
+    } else {
+      foot.appendChild(document.createElement("span"));
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "shifter-mod-actions";
+
+    const gear = document.createElement("button");
+    gear.type = "button";
+    gear.className = "shifter-gear-btn";
+    gear.textContent = "⚙";
+    gear.title = "Configure module";
+    gear.addEventListener("click", () => {
+      shifterState.inspectId = shifterState.inspectId === m.id ? null : m.id;
+      renderShifterInspector();
+    });
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `shifter-toggle-btn ${st.enabled ? "on" : ""}`;
+    btn.textContent = st.enabled ? "ON" : "OFF";
+    btn.addEventListener("click", () => {
+      st.enabled = !st.enabled;
+      data.active_profile = "custom";
+      scheduleSaveShifter();
+      renderShifterStudio();
+    });
+
+    actions.append(gear, btn);
+    foot.appendChild(actions);
+    card.append(top, desc, foot);
+    grid.appendChild(card);
+  });
+}

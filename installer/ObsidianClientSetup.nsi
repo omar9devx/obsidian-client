@@ -1,8 +1,8 @@
-; Obsidian Client v2.4 — Windows NSIS System Installer
+; Obsidian Client v2.5 — Windows NSIS System Installer
 !include "MUI2.nsh"
 
 !define APP_NAME "Obsidian Client"
-!define APP_VERSION "2.4.0"
+!define APP_VERSION "2.5.0"
 !define APP_PUBLISHER "Obsidian Client"
 !define APP_EXE "ObsidianClient.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ObsidianClient"
@@ -15,14 +15,14 @@ Unicode True
 RequestExecutionLevel user
 SetCompressor lzma
 
-VIProductVersion "2.4.0.0"
+VIProductVersion "2.5.0.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "Obsidian Client Installer"
-VIAddVersionKey "FileVersion" "2.4.0.0"
+VIAddVersionKey "FileVersion" "2.5.0.0"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Obsidian Client (MIT License)"
-VIAddVersionKey "OriginalFilename" "ObsidianClient-Setup-2.4.0.exe"
+VIAddVersionKey "OriginalFilename" "ObsidianClient-Setup-2.5.0.exe"
 
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME

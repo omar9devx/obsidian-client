@@ -1,0 +1,20 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+issueTrackerURL="https://github.com/omar9devx/obsidian-client/issues"
+
+[[mods]]
+modId="obsidian_shifter"
+version="${version}"
+displayName="ObsidianShifter"
+authors="Obsidian Client Contributors"
+description='''
+Clean-room MIT Carbon Studio Shift GUI & Draggable HUD mod for Obsidian Client.
+'''
+
+[[dependencies.obsidian_shifter]]
+modId="forge"
+mandatory=true
+versionRange="[47,)"
+ordering="NONE"
+side="CLIENT"

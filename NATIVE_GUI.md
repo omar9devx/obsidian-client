@@ -1,10 +1,8 @@
-# In-Frame GUI (Disabled / Dormant in v2.4 FPS Release)
+# ObsidianShifter v2.5 (Replaces Dormant v2.4 Java Agent)
 
-Per `AGENTS.md` and `RELEASE_FPS.md`, the experimental in-frame Shift GUI and its internal Java agent are **disabled and locked** in Obsidian Client v2.4:
+In **Obsidian Client v2.5**, the legacy `-javaagent` raw OpenGL overlay (`native_gui/` + `obsidianclient-core-internal.jar`) remains **permanently disabled** (`native_gui = False` in `launcher/engine.py`).
 
-- `launcher/engine.py` forces `native_gui = False` on launch and never attaches the Java agent.
-- `app.py` locks Shift GUI bridge calls and does not expose `--shift-overlay`.
-- `ObsidianClient.spec` excludes `launcher/assets` (the agent JAR) and `launcher.shift_overlay` from packaged builds.
-- `ui/app.js` does not initialize or load Shift GUI Studio.
-
-The dormant source remains in the repository for future owner-approved work only.
+It is replaced by **`ObsidianShifter`** (`obsidian-shifter/` + `launcher/shifter_manager.py`):
+- Clean-room **MIT-licensed** multi-loader mod (Fabric, NeoForge, Forge — Wave 1: MC `1.20.1`–`26.4`).
+- Native `GuiGraphics` / `DrawContext` rendering in Obsidian Client's **Carbon Studio** theme (`#0B0C0E` + `#C8F560`).
+- Zero `-javaagent` flags, zero GPU blur passes, atomic `config/obsidian-shifter.json` sync with the launcher.

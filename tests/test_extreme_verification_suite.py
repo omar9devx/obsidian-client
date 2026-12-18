@@ -687,10 +687,10 @@ class TestV24ReleaseOverhaul(unittest.TestCase):
 
     def test_v24_version_promotion_across_core_files(self) -> None:
         from launcher import __version__
-        self.assertEqual(__version__, "2.4.0")
-        self.assertIn('version = "2.4.0"', (ROOT / "rust_core" / "Cargo.toml").read_text(encoding="utf-8"))
-        self.assertIn('VERSION="2.4.0"', (ROOT / "build_macos.sh").read_text(encoding="utf-8"))
-        self.assertIn('"CFBundleShortVersionString": "2.4.0"', (ROOT / "ObsidianClient.spec").read_text(encoding="utf-8"))
+        self.assertEqual(__version__, "2.5.0")
+        self.assertIn('version = "2.5.0"', (ROOT / "rust_core" / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertIn('VERSION="2.5.0"', (ROOT / "build_macos.sh").read_text(encoding="utf-8"))
+        self.assertIn('"CFBundleShortVersionString": "2.5.0"', (ROOT / "ObsidianClient.spec").read_text(encoding="utf-8"))
 
     def test_v24_discord_rpc_live_server_parser_and_rich_payload(self) -> None:
         from launcher.discord_rpc import (

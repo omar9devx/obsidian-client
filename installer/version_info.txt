@@ -1,6 +1,6 @@
 # UTF-8
 #
-# Windows PE VersionInfo metadata for Obsidian Client v2.4.0
+# Windows PE VersionInfo metadata for Obsidian Client v2.5.0
 # Helps Windows Explorer, SmartScreen, and antivirus engines identify the binary cleanly.
 VSVersionInfo(
   ffi=FixedFileInfo(
@@ -21,12 +21,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'Obsidian Client'),
             StringStruct('FileDescription', 'Obsidian Client — Open-Source Minecraft Java Launcher'),
-            StringStruct('FileVersion', '2.4.0.0'),
+            StringStruct('FileVersion', '2.5.0.0'),
             StringStruct('InternalName', 'ObsidianClient'),
             StringStruct('LegalCopyright', 'Copyright (c) 2026 Obsidian Client (MIT License)'),
             StringStruct('OriginalFilename', 'ObsidianClient.exe'),
             StringStruct('ProductName', 'Obsidian Client'),
-            StringStruct('ProductVersion', '2.4.0'),
+            StringStruct('ProductVersion', '2.5.0'),
             StringStruct('Comments', 'https://github.com/omar9devx/obsidian-client'),
           ]
         )

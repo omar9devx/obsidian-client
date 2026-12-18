@@ -2461,9 +2461,23 @@ class LauncherEngine:
                 if _val.get("rejected_flags"):
                     rej_names = ", ".join(r["flag"] for r in _val["rejected_flags"][:6])
                     self._log(f"Filtered unsupported JVM flag(s) for Java {effective_java_major}: {rej_names}", "warn")
-        # RELEASE POLICY: keep Shift GUI dormant; ignore all legacy activation settings.
+        # v2.5 ObsidianShifter: clean-room multi-loader mod sync (never uses -javaagent or legacy internal JAR).
         native_gui = False
         internal_mod_state = {"active": False, "supported": False}
+        shifter_state: dict[str, Any] = {"active": False, "enabled": False, "supported": False, "reason": "skipped"}
+        try:
+            from launcher.shifter_manager import sync_shifter_for_launch
+            shifter_enabled_cfg = self._config.get("shifter.enabled", None)
+            shifter_state = sync_shifter_for_launch(
+                game_dir,
+                target_mc,
+                loader,
+                enabled_override=shifter_enabled_cfg if isinstance(shifter_enabled_cfg, bool) else None,
+            )
+            if shifter_state.get("active"):
+                self._log(shifter_state.get("message") or "ObsidianShifter synced.", "info")
+        except Exception as exc:
+            self._log(f"ObsidianShifter sync skipped: {exc}", "warn")
 
         self._progress("Applying performance & display settings...", 74, 100)
         auto_tune = bool(self._config.get("optimization.auto_tune_options", False))
@@ -2547,7 +2561,7 @@ class LauncherEngine:
             "executablePath": java_exe,
             "jvmArguments": jvm_args,
             "launcherName": "vanilla",
-            "launcherVersion": "2.4.0",
+            "launcherVersion": "2.5.0",
             "gameDirectory": str(game_dir),
         }
         # Avoid passing --width/--height alongside --fullscreen (which forces 60Hz fallback modes in GLFW)
@@ -2596,6 +2610,7 @@ class LauncherEngine:
             "server": join_addr,
             "internal_mod_active": bool(internal_mod_state.get("active")),
             "native_gui": native_gui,
+            "shifter": shifter_state,
         }
 
     def launch_game(

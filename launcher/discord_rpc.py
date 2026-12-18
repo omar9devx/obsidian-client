@@ -77,7 +77,7 @@ def build_activity_payload(
     username: str = "",
     show_server: bool = True,
     start_ts: int | None = None,
-    app_version: str = "2.4.0",
+    app_version: str = "2.5.0",
     mod_count: int = 0,
     preset: str = "",
     profile_name: str = "",
@@ -158,7 +158,7 @@ def _find_ipc_candidates() -> list[str]:
 class DiscordRPCManager:
     """Thread-safe non-blocking Discord Rich Presence manager with auto-reconnect heartbeat."""
 
-    def __init__(self, client_id: str = DEFAULT_DISCORD_CLIENT_ID, app_version: str = "2.4.0") -> None:
+    def __init__(self, client_id: str = DEFAULT_DISCORD_CLIENT_ID, app_version: str = "2.5.0") -> None:
         self.client_id = client_id
         self.app_version = app_version
         self._enabled = True

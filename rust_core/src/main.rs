@@ -298,7 +298,7 @@ fn cmd_download_batch(args: &[String]) {
             .timeout_read(Duration::from_secs(30))
             .max_idle_connections(active_workers * 2)
             .max_idle_connections_per_host(active_workers)
-            .user_agent("ObsidianClient-RustCore/2.4.0")
+            .user_agent("ObsidianClient-RustCore/2.5.0")
             .build(),
     );
 
@@ -853,7 +853,7 @@ fn cmd_fetch_url(args: &[String]) {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_millis(6000.min(timeout_ms)))
         .timeout_read(Duration::from_millis(timeout_ms))
-        .user_agent("ObsidianClient/2.4.0 (Rust-Core)")
+        .user_agent("ObsidianClient/2.5.0 (Rust-Core)")
         .build();
     match agent.get(&url).call() {
         Ok(resp) => {
@@ -3175,7 +3175,7 @@ fn cmd_batch_exec(args: &[String]) {
         let cmd = task.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
         match cmd {
             "detect-gpu" => results.push(detect_gpu_native()),
-            "version" => results.push(serde_json::json!({"name": "obsidian-core", "version": "2.4.0", "engine": "rust"})),
+            "version" => results.push(serde_json::json!({"name": "obsidian-core", "version": "2.5.0", "engine": "rust"})),
             "read-options" => {
                 let p = task.get("path").and_then(|v| v.as_str()).unwrap_or("");
                 let mut map = serde_json::Map::new();
@@ -3201,7 +3201,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("version") => {
-            println!(r#"{{"name":"obsidian-core","version":"2.4.0","engine":"rust","capabilities":["download-batch","ping-servers","scan-mods","verify-files","fetch-url","hash-file","hash-batch","scan-packs","scan-worlds","archive-dir","safe-extract-zip","extract-natives","dir-stats","analyze-crash","clean-cache","scan-screenshots","tune-options","system-info","check-java-installs","prune-backups","verify-dir","dedup-mods","search-logs","sha256-verify","scan-instances","parse-servers-dat","detect-gpu","read-options","audit-assets","parse-mrpack","bench-disk","diff-dirs","scan-saves-size","batch-exec","build-jvm-args","hardware-profile","tune-mod-configs","resolve-version","modrinth-search","modrinth-resolve-batch","build-diagnostics","ui-rank-palette","ui-filter-versions","ui-filter-mods","ui-format-console","ui-format-stats"]}}"#);
+            println!(r#"{{"name":"obsidian-core","version":"2.5.0","engine":"rust","capabilities":["download-batch","ping-servers","scan-mods","verify-files","fetch-url","hash-file","hash-batch","scan-packs","scan-worlds","archive-dir","safe-extract-zip","extract-natives","dir-stats","analyze-crash","clean-cache","scan-screenshots","tune-options","system-info","check-java-installs","prune-backups","verify-dir","dedup-mods","search-logs","sha256-verify","scan-instances","parse-servers-dat","detect-gpu","read-options","audit-assets","parse-mrpack","bench-disk","diff-dirs","scan-saves-size","batch-exec","build-jvm-args","hardware-profile","tune-mod-configs","resolve-version","modrinth-search","modrinth-resolve-batch","build-diagnostics","ui-rank-palette","ui-filter-versions","ui-filter-mods","ui-format-console","ui-format-stats"]}}"#);
         }
         Some("download-batch") => cmd_download_batch(&args[1..]),
         Some("ping-servers") => cmd_ping_servers(&args[1..]),
@@ -3315,9 +3315,9 @@ mod tests {
     #[test]
     fn test_parse_sha256_manifest_for_file() {
         let digest = "a".repeat(64);
-        let manifest = format!("{}  ObsidianClient-Setup-2.4.0.exe\n", digest);
+        let manifest = format!("{}  ObsidianClient-Setup-2.5.0.exe\n", digest);
         assert_eq!(
-            parse_sha256_manifest_for_file(&manifest, "ObsidianClient-Setup-2.4.0.exe"),
+            parse_sha256_manifest_for_file(&manifest, "ObsidianClient-Setup-2.5.0.exe"),
             Some(digest)
         );
         assert_eq!(parse_sha256_manifest_for_file(&manifest, "other.exe"), None);

@@ -39,8 +39,8 @@ class TestV2ReleasePromotionAndIntegrity(unittest.TestCase):
         from launcher import __version__
         from launcher.apis import USER_AGENT
 
-        self.assertEqual(__version__, "2.4.0")
-        self.assertIn("ObsidianClient/2.4.0", USER_AGENT)
+        self.assertEqual(__version__, "2.5.0")
+        self.assertIn("ObsidianClient/2.5.0", USER_AGENT)
         self.assertNotIn("beta", __version__.lower())
         self.assertNotIn("beta", USER_AGENT.lower())
 
@@ -82,7 +82,7 @@ class TestV2ReleasePromotionAndIntegrity(unittest.TestCase):
         self.assertNotIn("Majed Abualhanud", lic)
 
         cargo = (ROOT / "rust_core/Cargo.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "2.4.0"', cargo)
+        self.assertIn('version = "2.5.0"', cargo)
         self.assertIn('license = "MIT"', cargo)
 
     def test_all_launcher_modules_import_cleanly(self) -> None:
@@ -474,7 +474,7 @@ class TestV21HardcoreStressAndInvariants(unittest.TestCase):
         ):
             content = (ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn("2.0.0", content, f"Stale 2.0.0 found in {rel}")
-            self.assertIn("2.4.0", content, f"Missing 2.2.0 in {rel}")
+            self.assertIn("2.5.0", content, f"Missing 2.2.0 in {rel}")
 
     def test_live_rust_core_deep_subcommands_when_executable(self) -> None:
         bin_path = ROOT / "bin/obsidian-core"
@@ -566,7 +566,7 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
         fake_newer = mock.MagicMock()
         fake_newer.status_code = 200
         fake_newer.json.return_value = {
-            "tag_name": "v2.5.0",
+            "tag_name": "v2.6.0",
             "name": "Obsidian Client v2.4.0",
             "html_url": "https://github.com/omar9devx/obsidian-client/releases/tag/v2.4.0",
             "body": "Faster!",
@@ -582,7 +582,7 @@ class TestV21DiscordRPCAndGitHubUpdater(unittest.TestCase):
             res_new = check_for_launcher_update()
         self.assertFalse(res_new["up_to_date"])
         self.assertTrue(res_new["update_available"])
-        self.assertEqual(res_new["latest_version"], "2.5.0")
+        self.assertEqual(res_new["latest_version"], "2.6.0")
 
 
 

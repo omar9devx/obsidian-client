@@ -16,7 +16,7 @@
         <img src="icons/obsidian-logo.png" alt="Obsidian Client" />
       </div>
       <div class="splash-title">OBSIDIAN CLIENT</div>
-      <div class="splash-sub">OBSIDIAN CLIENT • v2.4</div>
+      <div class="splash-sub">OBSIDIAN CLIENT • v2.5</div>
       <div class="splash-bar"><div class="splash-bar-fill"></div></div>
     </div>
   </div>
@@ -31,16 +31,16 @@
     <!-- SLEEK FLOATING ICON-FIRST DOCK (Lunar / Silent Gaming Client Style) -->
     <aside class="obsidian-rail collapsed" id="obsidian-rail">
       <div class="rail-header">
-        <button class="rail-brand" onclick="switchTab('play')" title="Obsidian Client v2.4">
+        <button class="rail-brand" onclick="switchTab('play')" title="Obsidian Client v2.5">
           <div class="brand-emblem">
             <img src="icons/obsidian.svg" alt="Obsidian Client" />
           </div>
           <div class="brand-copy">
             <div class="brand-title-row">
               <span class="brand-title" data-i18n="app_name">Obsidian Client</span>
-              <span class="version-chip">v2.4</span>
+              <span class="version-chip">v2.5</span>
             </div>
-            <div class="brand-sub">v2.4</div>
+            <div class="brand-sub">v2.5</div>
           </div>
         </button>
       </div>
@@ -58,6 +58,10 @@
         <button class="rail-btn" data-tab="boost" data-tooltip="Boost & Mods" title="Boost &amp; Mods">
           <img src="icons/boost.svg" alt="" />
           <span class="rail-label" data-i18n="nav_boost">Boost &amp; Mods</span>
+        </button>
+        <button class="rail-btn" data-tab="shifter" data-tooltip="ObsidianShifter" title="ObsidianShifter">
+          <img src="icons/shifter.svg" alt="" />
+          <span class="rail-label" data-i18n="nav_shifter">ObsidianShifter</span>
         </button>
         <button class="rail-btn" data-tab="mods" data-tooltip="Mods" title="Mods">
           <img src="icons/mods.svg" alt="" />
@@ -578,6 +582,117 @@
              BOOST & MODS — 3-SECTION COMMAND CENTER
              ================================================================ -->
 
+
+        <section class="tab-panel" id="tab-shifter">
+          <div class="shifter-studio">
+            <div class="shifter-header-card">
+              <div class="shifter-header-copy">
+                <div class="shifter-title-row">
+                  <h2 data-i18n="shifter_title">ObsidianShifter — Shift GUI &amp; HUD Studio</h2>
+                  <span class="shifter-badge">v2.5 MIT • 20 MODULES</span>
+                  <span class="shifter-status-pill" id="shifter-compat-pill">Checking...</span>
+                </div>
+                <p class="muted" data-i18n="shifter_sub">Clean-room MIT in-game Right-Shift menu &amp; draggable HUD for Fabric, NeoForge &amp; Forge (1.20.1–26.4)</p>
+              </div>
+              <div class="shifter-header-actions">
+                <span class="shifter-active-counter" id="shifter-active-counter">0 / 20</span>
+                <label class="shifter-master-toggle">
+                  <span data-i18n="shifter_enable">Enable ObsidianShifter</span>
+                  <input type="checkbox" id="shifter-enabled-toggle" checked />
+                </label>
+              </div>
+            </div>
+
+            <div class="shifter-toolbar">
+              <div class="shifter-presets-group">
+                <span class="shifter-label" data-i18n="shifter_presets">Quick Presets</span>
+                <button class="btn-secondary btn-sm shifter-preset-btn" data-preset="pvp" type="button">PvP</button>
+                <button class="btn-secondary btn-sm shifter-preset-btn" data-preset="bedwars" type="button">BedWars</button>
+                <button class="btn-secondary btn-sm shifter-preset-btn" data-preset="crystal" type="button">Crystal</button>
+                <button class="btn-secondary btn-sm shifter-preset-btn" data-preset="fps" type="button">FPS</button>
+                <button class="btn-secondary btn-sm shifter-preset-btn" data-preset="survival" type="button">Survival</button>
+                <button class="btn-secondary btn-sm shifter-preset-btn" data-preset="minimal" type="button">Minimal</button>
+              </div>
+              <div class="shifter-controls-group">
+                <label class="shifter-inline-opt"><input type="checkbox" id="shifter-snap-toggle" checked /> <span data-i18n="shifter_snap_grid">Snap Grid</span></label>
+                <label class="shifter-inline-opt"><input type="checkbox" id="shifter-f3-toggle" checked /> <span data-i18n="shifter_hide_f3">Hide in F3</span></label>
+                <label class="shifter-inline-opt"><input type="checkbox" id="shifter-border-toggle" checked /> <span data-i18n="shifter_show_border">HUD Border</span></label>
+                <label class="shifter-opacity-wrap">
+                  <span data-i18n="shifter_bg_opacity">HUD Opacity</span>
+                  <input type="range" id="shifter-opacity-slider" min="0.15" max="1.0" step="0.05" value="0.86" />
+                  <span id="shifter-opacity-val">86%</span>
+                </label>
+                <button class="btn-secondary btn-sm" id="btn-shifter-export" type="button" data-i18n="shifter_export">Export JSON</button>
+                <button class="btn-secondary btn-sm" id="btn-shifter-import" type="button" data-i18n="shifter_import">Import JSON</button>
+                <button class="btn-secondary btn-sm" id="btn-shifter-reset-layout" type="button" data-i18n="shifter_reset_layout">Reset Layout</button>
+              </div>
+            </div>
+
+            <div class="shifter-preview-card">
+              <div class="shifter-preview-head">
+                <div>
+                  <h3 data-i18n="shifter_preview_title">Live HUD Layout Preview</h3>
+                  <span class="muted" data-i18n="shifter_preview_hint">Drag widgets here to sync directly with in-game Right-Shift HUD</span>
+                </div>
+                <div class="shifter-meta-pills">
+                  <button type="button" class="shifter-key-pill" id="btn-shifter-bind-menu" title="Click to rebind menu key">
+                    <span data-i18n="shifter_menu_key">Menu Key</span>: <strong id="shifter-menu-key-label">RSHIFT</strong>
+                  </button>
+                  <div class="shifter-swatches" id="shifter-accent-swatches"></div>
+                </div>
+              </div>
+              <div class="shifter-hud-stage" id="shifter-hud-stage">
+                <div class="shifter-guide-x hidden" id="shifter-guide-x"></div>
+                <div class="shifter-guide-y hidden" id="shifter-guide-y"></div>
+                <div class="shifter-hud-layer" id="shifter-hud-layer"></div>
+              </div>
+            </div>
+
+            <div class="shifter-inspector hidden" id="shifter-inspector">
+              <div class="shifter-inspector-head">
+                <div>
+                  <h3 id="shifter-inspector-name" data-i18n="shifter_inspector_title">Module Settings</h3>
+                  <p class="muted" id="shifter-inspector-desc"></p>
+                </div>
+                <div class="shifter-mod-actions">
+                  <button type="button" class="btn-secondary btn-sm" id="btn-shifter-inspector-reset" data-i18n="shifter_reset_module">Reset Module</button>
+                  <button type="button" class="btn-secondary btn-sm" id="btn-shifter-inspector-close">✕</button>
+                </div>
+              </div>
+              <div class="shifter-inspector-body" id="shifter-inspector-body"></div>
+            </div>
+
+            <div class="shifter-json-modal hidden" id="shifter-json-modal" role="dialog" aria-modal="true">
+              <div class="shifter-json-card">
+                <div class="shifter-inspector-head">
+                  <div>
+                    <h3 id="shifter-json-modal-title" data-i18n="shifter_json_modal_export">ObsidianShifter Profile JSON</h3>
+                    <p class="muted" id="shifter-json-modal-hint"></p>
+                  </div>
+                  <button type="button" class="btn-secondary btn-sm" id="btn-shifter-json-close">✕</button>
+                </div>
+                <textarea id="shifter-json-textarea" class="shifter-json-textarea" spellcheck="false" rows="10"></textarea>
+                <div class="shifter-json-actions">
+                  <button type="button" class="btn-secondary btn-sm" id="btn-shifter-json-copy" data-i18n="shifter_json_copy">Copy JSON</button>
+                  <button type="button" class="btn-primary btn-sm hidden" id="btn-shifter-json-apply" data-i18n="shifter_json_apply">Apply Import</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="shifter-filter-bar">
+              <div class="shifter-cat-pills" id="shifter-cat-pills">
+                <button class="shifter-cat-btn active" data-cat="all" type="button" data-i18n="shifter_cat_all">All</button>
+                <button class="shifter-cat-btn" data-cat="hud" type="button" data-i18n="shifter_cat_hud">HUD</button>
+                <button class="shifter-cat-btn" data-cat="pvp" type="button" data-i18n="shifter_cat_pvp">PvP</button>
+                <button class="shifter-cat-btn" data-cat="render" type="button" data-i18n="shifter_cat_render">Render</button>
+                <button class="shifter-cat-btn" data-cat="utility" type="button" data-i18n="shifter_cat_utility">Utility</button>
+              </div>
+              <input type="search" id="shifter-search-input" class="shifter-search" data-i18n-placeholder="shifter_search_ph" placeholder="Search modules (FPS, CPS, Zoom, Keystrokes)..." />
+            </div>
+
+            <div class="shifter-module-grid" id="shifter-module-grid"></div>
+          </div>
+        </section>
 
         <section class="tab-panel" id="tab-boost">
           <div class="panel-header">
@@ -1441,7 +1556,7 @@
           <div class="card">
             <div class="panel-header compact">
               <div>
-                <h3>Obsidian Client <span class="version-chip">v2.4.0</span></h3>
+                <h3>Obsidian Client <span class="version-chip">v2.5.0</span></h3>
                 <p class="muted" id="update-status-text">Ready to check https://github.com/omar9devx/obsidian-client/releases</p>
               </div>
               <button class="btn-primary hidden" id="btn-apply-launcher-update" data-i18n="update_apply_btn">Update Now (Keep All Data)</button>

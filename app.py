@@ -1311,11 +1311,66 @@ class LauncherBridge:
         overall = "warn" if any(c["status"] == "warn" for c in checks) else "ok"
         return {"overall": overall, "checks": checks}
 
+    def _shifter_context(self) -> tuple[Path, str, str]:
+        inst = self._engine.get_active_instance()
+        from launcher.config import MINECRAFT_DIR
+        game_dir = Path(inst.get("game_dir") or MINECRAFT_DIR)
+        mc_ver = str(inst.get("mc_version") or self._config.get("last_version", "1.21.4"))
+        loader = str(inst.get("loader") or self._config.get("last_loader", "fabric"))
+        return game_dir, mc_ver, loader
+
     def get_shift_gui_config(self) -> dict[str, Any]:
-        return {"enabled": False, "locked": True, "modules": {}, "error": "Shift GUI is disabled in Obsidian Client v2.4 FPS release."}
+        from launcher.shifter_manager import (
+            get_shifter_catalog,
+            get_shifter_support,
+            load_shifter_config,
+            resolve_shifter_jar,
+        )
+        game_dir, mc_ver, loader = self._shifter_context()
+        cfg = load_shifter_config(game_dir)
+        support = get_shifter_support(mc_ver, loader)
+        jar = resolve_shifter_jar(mc_ver, loader)
+        return {
+            **cfg,
+            "locked": False,
+            "support": support,
+            "jar_available": jar is not None,
+            "jar_name": jar.name if jar is not None else "",
+            "catalog": get_shifter_catalog(),
+            "instance_mc": mc_ver,
+            "instance_loader": loader,
+        }
 
     def save_shift_gui_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        return {"ok": False, "enabled": False, "locked": True, "error": "Shift GUI is disabled in Obsidian Client v2.4 FPS release."}
+        from launcher.shifter_manager import save_shifter_config
+        game_dir, _, _ = self._shifter_context()
+        saved = save_shifter_config(game_dir, cfg if isinstance(cfg, dict) else {})
+        if isinstance(cfg, dict) and "enabled" in cfg:
+            self._config.set("shifter.enabled", bool(saved["enabled"]))
+        return {"ok": True, "locked": False, "config": saved}
+
+    def apply_shift_gui_preset(self, preset_name: str) -> dict[str, Any]:
+        from launcher.shifter_manager import apply_shifter_preset
+        game_dir, _, _ = self._shifter_context()
+        saved = apply_shifter_preset(game_dir, str(preset_name or "pvp"))
+        return {"ok": True, "config": saved}
+
+    def reset_shift_gui_layout(self) -> dict[str, Any]:
+        from launcher.shifter_manager import reset_shifter_layout
+        game_dir, _, _ = self._shifter_context()
+        saved = reset_shifter_layout(game_dir)
+        return {"ok": True, "config": saved}
+
+    def export_shift_gui_profile(self) -> dict[str, Any]:
+        from launcher.shifter_manager import export_shifter_profile
+        game_dir, _, _ = self._shifter_context()
+        return {"ok": True, "json": export_shifter_profile(game_dir)}
+
+    def import_shift_gui_profile(self, json_text: str) -> dict[str, Any]:
+        from launcher.shifter_manager import import_shifter_profile
+        game_dir, _, _ = self._shifter_context()
+        saved = import_shifter_profile(game_dir, json_text)
+        return {"ok": True, "config": saved}
 
     def install_desktop_shortcut(self) -> dict[str, Any]:
         return self._engine.install_desktop_shortcut()

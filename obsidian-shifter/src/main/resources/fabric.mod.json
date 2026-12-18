@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "obsidian_shifter",
+  "version": "${version}",
+  "name": "ObsidianShifter",
+  "description": "Clean-room MIT Carbon Studio Shift GUI & Draggable HUD mod for Obsidian Client.",
+  "authors": ["Obsidian Client Contributors"],
+  "contact": {
+    "homepage": "https://github.com/omar9devx/obsidian-client",
+    "sources": "https://github.com/omar9devx/obsidian-client"
+  },
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.obsidianclient.shifter.platform.FabricEntrypoint"
+    ]
+  },
+  "mixins": [
+    "obsidian_shifter.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "minecraft": ">=1.20.1"
+  }
+}

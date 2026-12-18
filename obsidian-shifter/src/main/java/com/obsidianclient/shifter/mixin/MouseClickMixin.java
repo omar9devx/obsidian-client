@@ -1,0 +1,35 @@
+package com.obsidianclient.shifter.mixin;
+
+import com.obsidianclient.shifter.ShifterClient;
+import net.minecraft.client.MouseHandler;
+import org.lwjgl.glfw.GLFW;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * Captures raw LMB/RMB clicks for zero-allocation CPS tracking and scroll-wheel zoom.
+ */
+@Mixin(MouseHandler.class)
+public final class MouseClickMixin {
+    @Inject(method = "onPress", at = @At("HEAD"))
+    private void obsidianShifter$onMousePress(long window, int button, int action, int mods, CallbackInfo ci) {
+        if (action != GLFW.GLFW_PRESS) return;
+        ShifterClient client = ShifterClient.get();
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            client.cps().recordLeftClick();
+        } else if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
+            client.cps().recordRightClick();
+        }
+    }
+
+    @Inject(method = "onScroll", at = @At("HEAD"), cancellable = true)
+    private void obsidianShifter$onMouseScroll(long window, double horizontal, double vertical, CallbackInfo ci) {
+        ShifterClient client = ShifterClient.get();
+        if (client.isModuleEnabled("zoom") && client.zoom().isZooming()) {
+            client.zoom().adjustScroll(vertical);
+            ci.cancel();
+        }
+    }
+}

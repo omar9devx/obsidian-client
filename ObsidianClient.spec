@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Cross-platform PyInstaller spec for Obsidian Client v2.4 (Windows .exe & Linux AppImage binary)."""
+"""Cross-platform PyInstaller spec for Obsidian Client v2.5 (Windows .exe & Linux AppImage binary)."""
 
 import sys
 from pathlib import Path
@@ -24,6 +24,11 @@ a = Analysis(
     datas=[
         ("ui", "ui"),
         ("assets", "assets"),
+        *(
+            [("launcher/assets/shifter", "launcher/assets/shifter")]
+            if Path("launcher/assets/shifter").is_dir()
+            else []
+        ),
         *(
             [("bin/obsidian-core.exe" if is_win else "bin/obsidian-core", "bin")]
             if Path("bin/obsidian-core.exe" if is_win else "bin/obsidian-core").is_file()
@@ -205,8 +210,8 @@ if is_mac:
         info_plist={
             "CFBundleName": "Obsidian Client",
             "CFBundleDisplayName": "Obsidian Client",
-            "CFBundleShortVersionString": "2.4.0",
-            "CFBundleVersion": "2.4.0",
+            "CFBundleShortVersionString": "2.5.0",
+            "CFBundleVersion": "2.5.0",
             "CFBundleIconFile": "obsidian.icns",
             "NSHighResolutionCapable": True,
             "NSSupportsAutomaticGraphicsSwitching": False,

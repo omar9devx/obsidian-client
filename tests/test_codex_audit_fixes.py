@@ -42,10 +42,11 @@ class TestCodexAuditFixes(unittest.TestCase):
         bridge = app_mod.LauncherBridge()
         res_get = bridge.get_shift_gui_config()
         res_save = bridge.save_shift_gui_config({"enabled": True})
-        self.assertTrue(res_get.get("locked"))
-        self.assertFalse(res_get.get("enabled"))
-        self.assertTrue(res_save.get("locked"))
-        self.assertFalse(res_save.get("ok"))
+        # v2.5 replaces dormant legacy Java agent with clean-room MIT ObsidianShifter
+        self.assertFalse(res_get.get("locked"))
+        self.assertIn("catalog", res_get)
+        self.assertFalse(res_save.get("locked"))
+        self.assertTrue(res_save.get("ok"))
 
         app_src = Path("app.py").read_text(encoding="utf-8")
         self.assertNotIn("--shift-overlay", app_src)
