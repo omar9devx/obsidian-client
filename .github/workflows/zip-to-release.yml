@@ -1,4 +1,4 @@
-name: Drop ZIP → Sync Repo & Build All Releases
+name: Drop ZIP → Sync Repo, Test & Build All Releases
 
 on:
   push:
@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.4)"
+        description: "Release tag (e.g. v2.5.0)"
         required: true
-        default: "v2.4"
+        default: "v2.5.0"
       notes:
         description: "Release description / changelog"
         required: false
-        default: "Automated multi-platform build (Windows, Linux, macOS — Portable + Setup)."
+        default: "Automated multi-platform build (Windows, Linux, macOS — Portable + Setup + ObsidianShifter)."
 
 permissions:
   contents: write
@@ -24,6 +24,7 @@ jobs:
     outputs:
       sha: ${{ steps.sync.outputs.sha }}
       tag: ${{ steps.sync.outputs.tag }}
+      version: ${{ steps.sync.outputs.version }}
       notes: ${{ steps.sync.outputs.notes }}
     steps:
       - uses: actions/checkout@v4
@@ -51,9 +52,19 @@ jobs:
               with out_path.open("a", encoding="utf-8") as fh:
                   fh.write(f"{key}<<{delim}\n{val}\n{delim}\n")
 
+          def detect_version() -> str:
+              init_file = Path("launcher/__init__.py")
+              if init_file.is_file():
+                  m = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', init_file.read_text(encoding="utf-8"))
+                  if m:
+                      return m.group(1).strip()
+              return "2.5.0"
+
           if os.environ.get("EVENT_NAME") == "workflow_dispatch":
+              ver = detect_version()
               set_output("sha", os.environ["HEAD_SHA"])
-              set_output("tag", (os.environ.get("INPUT_TAG") or "v2.4").strip())
+              set_output("version", ver)
+              set_output("tag", (os.environ.get("INPUT_TAG") or f"v{ver}").strip())
               set_output("notes", (os.environ.get("INPUT_NOTES") or "Automated multi-platform release.").strip())
               raise SystemExit(0)
 
@@ -64,9 +75,6 @@ jobs:
 
           zip_file = zips[0]
           print(f"Processing uploaded ZIP: {zip_file}")
-
-          m_ver = re.search(r"(v\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)", zip_file.stem, re.I)
-          tag = m_ver.group(1) if m_ver else f"v2.4-{os.environ['HEAD_SHA'][:7]}"
 
           stage = Path("/tmp/obsidian_zip_stage")
           if stage.exists():
@@ -104,6 +112,10 @@ jobs:
           for sh in Path(".").glob("*.sh"):
               sh.chmod(sh.stat().st_mode | 0o111)
 
+          ver = detect_version()
+          m_ver = re.search(r"(v\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)", zip_file.stem, re.I)
+          tag = m_ver.group(1) if m_ver else f"v{ver}"
+
           subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=True)
           subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
           subprocess.run(["git", "add", "-A"], check=True)
@@ -119,9 +131,49 @@ jobs:
 
           new_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
           set_output("sha", new_sha)
+          set_output("version", ver)
           set_output("tag", tag)
           set_output("notes", notes)
-          print(f"Synced repo to {new_sha} (tag={tag})")
+          print(f"Synced repo to {new_sha} (version={ver}, tag={tag})")
+
+  test-and-verify:
+    needs: unpack-and-sync
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.unpack-and-sync.outputs.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+      - name: Run full verification suite (JS + Doctor + Python + Java CoreSelfTest)
+        run: |
+          node --check ui/app.js
+          python3 dev.py doctor
+          python3 -m unittest discover -s tests -p "test_*.py"
+      - name: Package ObsidianShifter Core JAR
+        env:
+          APP_VER: ${{ needs.unpack-and-sync.outputs.version }}
+        run: |
+          mkdir -p dist/shifter-classes
+          find obsidian-shifter/core/src/main/java -name "*.java" > /tmp/shifter_sources.txt
+          javac --release 17 -d dist/shifter-classes @/tmp/shifter_sources.txt
+          jar cf "dist/obsidian-shifter-core-${APP_VER}.jar" -C dist/shifter-classes .
+          sha256sum "dist/obsidian-shifter-core-${APP_VER}.jar" > "dist/obsidian-shifter-core-${APP_VER}.jar.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shifter-core-build
+          path: |
+            dist/obsidian-shifter-core-*.jar
+            dist/obsidian-shifter-core-*.jar.sha256
+          if-no-files-found: error
 
   build-windows:
     needs: unpack-and-sync
@@ -205,12 +257,14 @@ jobs:
           python-version: "3.11"
       - uses: dtolnay/rust-toolchain@stable
       - name: Build macOS DMG Installer + Portable ZIP
+        env:
+          APP_VER: ${{ needs.unpack-and-sync.outputs.version }}
         run: |
           chmod +x *.sh
           bash ./build_macos.sh
           ARCH="$(uname -m)"
-          ditto -c -k --sequesterRsrc --keepParent "dist/ObsidianClient.app" "dist/ObsidianClient-2.4.0-macOS-${ARCH}-Portable.zip"
-          shasum -a 256 "dist/ObsidianClient-2.4.0-macOS-${ARCH}-Portable.zip" >> "dist/ObsidianClient-2.4.0-macOS-${ARCH}.dmg.sha256"
+          ditto -c -k --sequesterRsrc --keepParent "dist/ObsidianClient.app" "dist/ObsidianClient-${APP_VER}-macOS-${ARCH}-Portable.zip"
+          shasum -a 256 "dist/ObsidianClient-${APP_VER}-macOS-${ARCH}-Portable.zip" >> "dist/ObsidianClient-${APP_VER}-macOS-${ARCH}.dmg.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-build
@@ -221,7 +275,7 @@ jobs:
           if-no-files-found: error
 
   create-draft-release:
-    needs: [unpack-and-sync, build-windows, build-linux, build-macos]
+    needs: [unpack-and-sync, test-and-verify, build-windows, build-linux, build-macos]
     runs-on: ubuntu-22.04
     steps:
       - name: Download all built artifacts
@@ -230,7 +284,7 @@ jobs:
           path: release_files
           merge-multiple: true
 
-      - name: Create Draft GitHub Release (only when all 3 OS builds succeed)
+      - name: Create Draft GitHub Release (only when tests & all 3 OS builds succeed)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.unpack-and-sync.outputs.tag }}
